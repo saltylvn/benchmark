@@ -119,7 +119,7 @@ flowchart LR
   The first run found two real bugs: a crash, and a client email that promised a date that had already passed.
 - **Security** ([SECURITY.md](SECURITY.md)): OAuth `state`, per-session CSRF tokens (sign-out included), `__Host-` `Secure` `HttpOnly` cookies, a nonce-based CSP with no inline scripts, HSTS, COOP/CORP, `Permissions-Policy`, a 64 KB body limit, and secrets only in environment variables. Dependabot, `npm audit`, `pip-audit` and CodeQL run in CI. The git history was scanned for keys before publishing.
 - **Reliability:** atomic JSON writes under a lock (a corrupt file is set aside, not fatal), a schema check on the snapshot that returns a helpful 503 instead of crashing, and JSON loads cached per file change.
-- **CI:** typecheck and the Node tests, then ruff and the Python tests on 3.10 and 3.12.
+- **CI:** `npm audit` and `pip-audit`, then `npm run check` (typecheck, Node tests, ruff, Python tests) on Python 3.10 and 3.12.
 
 | | |
 | --- | --- |
@@ -140,10 +140,10 @@ flowchart LR
 ## Run it locally
 
 ```bash
-npm install && npm test && npm run typecheck          # agents
+npm install
 python3 -m venv .venv && .venv/bin/pip install -r dashboard/requirements-dev.txt
+source .venv/bin/activate && npm run check            # the one check command: typecheck, tests, ruff, Python tests
 npm run dashboard                                     # export the snapshot, serve http://127.0.0.1:5050
-.venv/bin/python -m unittest discover -s dashboard/tests -t .
 npm run demo:team                                     # the morning check in the terminal
 npm run preview                                       # the playable Thursday demo, http://127.0.0.1:4173
 ```
