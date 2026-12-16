@@ -5,7 +5,7 @@
 [![CI](https://github.com/saltylvn/benchmark/actions/workflows/ci.yml/badge.svg)](https://github.com/saltylvn/benchmark/actions/workflows/ci.yml)
 &nbsp;**Live demo:** [benchmark-qypb.onrender.com](https://benchmark-qypb.onrender.com) (tap **View the demo**; the free host may take ~1 minute to wake)
 
-[![Benchmark overview: sources, TypeScript agents (Coordinator with 11 checks, supervisor team, critic), a versioned snapshot and fact guard, the Flask service with its approval queue, REST API and security, then a named PM approves before Slack, email drafts and signed webhooks; the app on iPad and iPhone; 157 tests and 300 property-test portfolios](docs/images/benchmark-linkedin.jpg)](https://benchmark-qypb.onrender.com)
+[![Benchmark overview: sources, TypeScript agents (Coordinator with 11 checks, supervisor team, critic), a versioned snapshot and fact guard, the Flask service with its approval queue, REST API and security, then a named PM approves before Slack, email drafts and signed webhooks; the app on iPad and iPhone; 158 tests and 300 property-test portfolios](docs/images/benchmark-linkedin.jpg)](https://benchmark-qypb.onrender.com)
 
 <p>
   <img src="docs/images/screens/landing-phone.jpg" width="24%" alt="Landing page on a phone">
