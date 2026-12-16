@@ -6,8 +6,8 @@ The dashboard runs as a website that works on a MacBook, iPad, or iPhone. `rende
 
 1. Sign in at [dashboard.render.com](https://dashboard.render.com).
 2. Tap **New** → **Blueprint**.
-3. Connect GitHub when Render asks. Give it access to **saltylvn/benchmark-ai** only.
-4. Pick **benchmark-ai** and tap **Apply** (or **Deploy Blueprint**). Leave the optional settings empty.
+3. Connect GitHub when Render asks. Give it access to **saltylvn/benchmark** only.
+4. Pick **benchmark** and tap **Apply** (or **Deploy Blueprint**). Leave the optional settings empty.
 5. Wait for **Live**, which takes 2–4 minutes. Your site is `https://benchmark-XXXX.onrender.com`.
 6. Open it and tap **View the demo**.
 
