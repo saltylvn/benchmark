@@ -2,7 +2,7 @@
 
 **An agent team for construction project managers. Every morning it checks every job, trade and PM, then drafts the follow-ups. A person approves anything before it leaves the building.**
 
-[![CI](https://github.com/saltylvn/benchmark-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/saltylvn/benchmark-ai/actions/workflows/ci.yml)
+[![CI](https://github.com/saltylvn/benchmark/actions/workflows/ci.yml/badge.svg)](https://github.com/saltylvn/benchmark/actions/workflows/ci.yml)
 &nbsp;**Live demo:** [benchmark-qypb.onrender.com](https://benchmark-qypb.onrender.com) (tap **View the demo**; the free host may take ~1 minute to wake)
 
 [![Benchmark overview: sources, TypeScript agents (Coordinator with 11 checks, supervisor team, critic), a versioned snapshot and fact guard, the Flask service with its approval queue, REST API and security, then a named PM approves before Slack, email drafts and signed webhooks; the app on iPad and iPhone; 157 tests and 300 property-test portfolios](docs/images/benchmark-linkedin.jpg)](https://benchmark-qypb.onrender.com)
@@ -19,6 +19,28 @@
 </p>
 <img src="docs/images/screens/workflow-desktop.jpg" width="74%" alt="The morning workflow: schedule, Coordinator agent and its checks, drafts behind a fact guard, human approval, then Slack, email drafts and signed webhooks">
 <img src="docs/images/screens/board-desktop.jpg" width="74%" alt="Where every job stands: a board by stage with status, progress and what changed since yesterday">
+
+---
+
+## Why it matters
+
+**For a builder, a missed check is a direct cost.** A lapsed insurance certificate leaves the company exposed. A late draw request holds up cash. A truss order placed a week late moves the closing date. Today a PM finds these by checking every job by hand each morning, about 45 minutes a day before any follow-up is written.
+
+Benchmark does that check before the team starts and leaves each PM a short queue of drafted follow-ups. Each one takes about a minute to review. From the demo's own Thursday morning (Summit Ridge Builders, a fictional company: 10 jobs, 4 PMs):
+
+| 10 | 19 | 16 | $82,200 | ~4.3 h |
+| :---: | :---: | :---: | :---: | :---: |
+| jobs checked before the day starts | issues found across the team | follow-ups drafted, waiting for approval | construction-loan draw caught the day it was ready | of PM admin drafted that morning (estimate) |
+
+What that means for the business:
+
+- **Cash flow:** draw requests and invoices are drafted on the day a milestone is done. The amounts are computed by code and can never bill past the contract.
+- **Risk and compliance:** lapsed sub insurance, expiring permits and missing lien waivers are flagged before they turn into a claim or a held payment.
+- **Schedule and closings:** long-lead orders and closing dates are checked against the projected finish, so a slip shows up while there is still time to act.
+- **Team capacity:** at the demo's rates, about **22 hours a week** for a four-PM team, or about 1,000 hours a year. This is an estimate from [`dashboard/assumptions.json`](dashboard/assumptions.json), not a measurement.
+- **Control:** nothing reaches a buyer, lender or sub until a named person approves it. A language model can only reword a draft, never change a date, amount or contact.
+
+**Status:** a working portfolio project with a live demo on fictional data. It is not yet in use at a real builder; the roadmap below covers what a pilot would need.
 
 ---
 
@@ -127,7 +149,7 @@ flowchart LR
 | **Service** | Python 3.10+, Flask 3, Jinja, gunicorn, ruff |
 | **Front end** | Server-rendered HTML, plain JavaScript, design tokens for a paper-and-ink light mode and a navy dark mode, installable PWA |
 | **Infra** | Render (Blueprint), GitHub Actions (CI and a scheduled brief), n8n |
-| **Tests** | 150+: 70 TypeScript (fixtures, property tests, cross-language webhook signatures) and 87 Python (routes, OAuth, Slack, automation API, webhooks, scheduler, security headers, deploy) |
+| **Tests** | 158: 70 TypeScript (fixtures, property tests, cross-language webhook signatures) and 88 Python (routes, OAuth, Slack, automation API, webhooks, scheduler, security headers, deploy) |
 
 ## Design decisions
 

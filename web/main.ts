@@ -235,7 +235,7 @@ function shell(state: RunState): string {
       <section id="view-brief" hidden></section>
       <footer class="foot">
         Same engine as <code>npm run demo</code>. Fixture accounts are fictional. Drafts stay in the browser.
-        <a href="https://github.com/saltylvn/benchmark-ai">Source</a>
+        <a href="https://github.com/saltylvn/benchmark">Source</a>
       </footer>
     </main>
   `;
