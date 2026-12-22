@@ -98,13 +98,17 @@ def overlay(
     return out
 
 
-def drafted_text(item: dict[str, Any], work: dict[str, Any], seen: int | None) -> dict[str, Any]:
-    """The words an approval covers. Refuses when the person approving has not seen the latest edit."""
+def unseen_edit_by(item_id: str, work: dict[str, Any], seen: int | None) -> str | None:
+    """Who changed this draft since the approver read version ``seen``. None means they read the latest words."""
+    edit = work.get(item_id, {}).get("edit") or {}
+    if seen == edit.get("version", 0) or seen is None and edit.get("body") is None:
+        return None
+    return edit.get("by", "A teammate")
+
+
+def drafted_text(item: dict[str, Any], work: dict[str, Any]) -> dict[str, Any]:
+    """The words an approval covers: the Coordinator's draft, or the latest edit."""
     edit = work.get(item["id"], {}).get("edit") or {}
-    if edit.get("body") is None and seen is None:
-        return item
-    if seen != edit.get("version", 0):
-        raise WorkError(f"{edit.get('by', 'A teammate')} changed this draft. Read the new version, then approve it.")
     return {**item, "subject": edit.get("subject", item["subject"]), "body": edit.get("body", item["body"])}
 
 

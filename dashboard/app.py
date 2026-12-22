@@ -25,7 +25,7 @@ from .store import StoreError, open_store
 from .brief import build_brief, send_brief, with_brief
 from .portfolio import build_team_view, client_view, landing
 from .slack import SlackConfig, SlackConnector
-from .workspace import Sandboxes, WorkError, Workspace, drafted_text, overlay, role_of
+from .workspace import Sandboxes, Workspace, drafted_text, overlay, role_of, unseen_edit_by
 from . import workspace_routes
 
 RUNS = {"thursday": "08:47 request", "morning": "Morning plan"}
@@ -310,7 +310,7 @@ def create_app(
             session.clear()
         return redirect(url_for("index"))
 
-    def approvable(item_id: str, work: dict[str, Any], seen: int | None) -> dict[str, Any] | None:
+    def approvable(item_id: str, work: dict[str, Any]) -> dict[str, Any] | None:
         """Find what an approval refers to: a Coordinator draft (as last edited), the digest, the day rewrite, or a heads-up."""
         snap = snapshot()
         sweep = snap["portfolio"]["sweep"]
@@ -320,7 +320,7 @@ def create_app(
             return {"label": "Maria's rewritten day", "slack": None}
         draft = next((d for d in sweep["drafts"] if d["id"] == item_id), None)
         if draft:
-            draft = drafted_text(draft, work, seen)
+            draft = drafted_text(draft, work)
             text = f"_For {draft['to']}:_ {draft['body']}" if draft["kind"] == "slack" else None
             return {"label": draft["subject"], "slack": text}
         risk = next((r for r in sweep["risks"] if r["id"] == item_id), None)
@@ -345,10 +345,11 @@ def create_app(
             done = approvals_for(day, user).get(item_id)
             if done and done["act"] in ("approve", act):
                 return done, 200
-            try:
-                item = approvable(item_id, workspace.items() if act == "approve" else {}, seen if act == "approve" else None)
-            except WorkError as error:
-                return {"error": str(error)}, 409
+            work = workspace.items()
+            editor = unseen_edit_by(item_id, work, seen) if act == "approve" else None
+            if editor:
+                return {"error": f"{editor} changed this draft. Read the new version, then approve it."}, 409
+            item = approvable(item_id, work)
             if item is None:
                 return {"error": "That item is no longer in today's sweep"}, 404
             record = {"act": act, "by": user["name"], "at": datetime.now().strftime("%-I:%M %p"), "detail": "", "via": via}
