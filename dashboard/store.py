@@ -1,28 +1,36 @@
-"""Small durable state for the dashboard: approvals and the Slack log.
+"""Small durable state for the dashboard: approvals, teamwork on items, and the Slack log.
 
-Plain JSON on disk, written atomically under a lock, so a restart keeps who
-approved what. Swap for a database when the dashboard serves more than one
-office; the interface stays the same.
+One JSON document. By default it is a file, written atomically under a lock, so a
+restart keeps who approved what. With ``DATABASE_URL`` set it lives in one Postgres
+row instead, for hosts like Render's free plan that wipe the disk on every restart.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import tempfile
 import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from .insights import HERE
 
 DEFAULT_STATE_DIR = HERE / "var"
+T = TypeVar("T")
+
+
+class StoreError(RuntimeError):
+    """Saved state could not be read or written."""
 
 
 class JsonStore:
     def __init__(self, path: Path | str | None):
         self.path = Path(path) if path else None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._data: dict[str, Any] = self._read()
 
     def _read(self) -> dict[str, Any]:
@@ -35,41 +43,117 @@ class JsonStore:
             self.path.rename(self.path.with_suffix(".corrupt.json"))
             return {}
 
-    def _write(self) -> None:
+    def _write(self, data: dict[str, Any]) -> None:
         if not self.path:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".tmp-", suffix=".json")
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(self._data, handle, indent=2, ensure_ascii=False)
+            json.dump(data, handle, indent=2, ensure_ascii=False)
         os.replace(tmp, self.path)
 
-    def get(self, key: str, default: Any = None) -> Any:
+    def read(self) -> dict[str, Any]:
+        """A private copy of everything, so a page renders from one consistent moment."""
         with self._lock:
-            return json.loads(json.dumps(self._data.get(key, default)))
+            return copy.deepcopy(self._data)
+
+    def transact(self, change: Callable[[dict[str, Any]], T]) -> T:
+        """Run ``change`` on the data under the lock and save it. If it raises, nothing changes."""
+        with self._lock:
+            draft = copy.deepcopy(self._data)
+            result = change(draft)
+            self._write(draft)
+            self._data = draft
+            return result
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.read().get(key, default)
 
     def set(self, key: str, value: Any) -> None:
-        with self._lock:
-            self._data[key] = value
-            self._write()
+        self.put_in([key], value)
 
     def update(self, key: str, inner: str, value: Any) -> None:
-        with self._lock:
-            self._data.setdefault(key, {})[inner] = value
-            self._write()
+        self.put_in([key, inner], value)
 
     def put_in(self, path: list[str], value: Any) -> None:
         """Set data[path[0]][path[1]]...[path[-1]] = value in one locked write."""
-        with self._lock:
-            node = self._data
+
+        def change(data: dict[str, Any]) -> None:
+            node = data
             for part in path[:-1]:
                 node = node.setdefault(part, {})
             node[path[-1]] = value
-            self._write()
+
+        self.transact(change)
 
     def append(self, key: str, value: Any, keep: int = 200) -> None:
-        with self._lock:
-            items = self._data.setdefault(key, [])
+        def change(data: dict[str, Any]) -> None:
+            items = data.setdefault(key, [])
             items.append(value)
             del items[:-keep]
-            self._write()
+
+        self.transact(change)
+
+
+class PostgresStore(JsonStore):
+    """The same document in one Postgres row, for hosts whose disk is wiped on restart.
+
+    Every change locks the row, so two people (or two workers) can never overwrite each other.
+    """
+
+    def __init__(self, url: str):
+        import psycopg  # only needed when DATABASE_URL is set
+
+        self._pg = psycopg
+        self._url = url
+        self._conn: Any = None
+        self._lock = threading.RLock()
+        with self._lock, self._row(lock=False):
+            pass  # connect now, so a wrong DATABASE_URL stops the deploy instead of losing work later
+
+    def _connect(self) -> None:
+        self._conn = self._pg.connect(self._url, connect_timeout=10, prepare_threshold=None)  # safe behind a connection pooler
+        with self._conn.transaction():
+            self._conn.execute("CREATE TABLE IF NOT EXISTS benchmark_state (id int PRIMARY KEY CHECK (id = 1), data jsonb NOT NULL)")
+            self._conn.execute("INSERT INTO benchmark_state VALUES (1, '{}') ON CONFLICT (id) DO NOTHING")
+
+    @contextmanager
+    def _row(self, lock: bool) -> Iterator[dict[str, Any]]:
+        sql = "SELECT data FROM benchmark_state WHERE id = 1" + (" FOR UPDATE" if lock else "")
+        try:
+            try:
+                if self._conn is None or self._conn.closed:
+                    self._connect()
+                data = self._conn.execute(sql).fetchone()[0]
+            except self._pg.OperationalError:
+                # Free databases drop idle connections. Nothing has been written yet, so one fresh try is safe.
+                if self._conn is not None:
+                    self._conn.close()
+                self._connect()
+                data = self._conn.execute(sql).fetchone()[0]
+            yield data
+            self._conn.commit()
+        except BaseException as error:
+            if self._conn is not None and not self._conn.closed:
+                self._conn.rollback()
+            if isinstance(error, self._pg.Error):
+                raise StoreError(type(error).__name__) from error  # the message can hold connection details
+            raise
+
+    def read(self) -> dict[str, Any]:
+        with self._lock, self._row(lock=False) as data:
+            return data
+
+    def transact(self, change: Callable[[dict[str, Any]], T]) -> T:
+        with self._lock, self._row(lock=True) as data:
+            result = change(data)
+            self._conn.execute("UPDATE benchmark_state SET data = %s::jsonb WHERE id = 1", (json.dumps(data, ensure_ascii=False),))
+            return result
+
+
+def open_store(env: dict[str, str], state_dir: Path | str | None) -> JsonStore:
+    """DATABASE_URL wins; else a file in the state dir; else memory only."""
+    url = env.get("DATABASE_URL", "").strip()
+    if url:
+        return PostgresStore(url)
+    return JsonStore(Path(state_dir) / "state.json" if state_dir else None)

@@ -1,0 +1,128 @@
+{% extends "work_base.html" %}
+{% from "_work_macros.html" import csrf, event %}
+{% block title %}{{ item.title if picked and item else 'Work' }}{% endblock %}
+{% block main %}
+<div class="ws-split {{ 'is-picked' if picked }}">
+  <div class="ws-list">
+    <form class="ws-find" method="get" action="{{ url_for('work') }}" role="search">
+      <input type="hidden" name="state" value="{{ f.state }}">
+      <label><span>Whose work</span>
+        <select name="view" data-autosubmit>
+          <option value="mine"{{ ' selected' if f.view == 'mine' }}>My work</option>
+          <option value="all"{{ ' selected' if f.view == 'all' }}>Whole team</option>
+          {% for key, name in assignable.items() if key != me.key and key != me.covers %}<option value="{{ key }}"{{ ' selected' if f.view == key }}>{{ name }}</option>{% endfor %}
+        </select>
+      </label>
+      <label><span>Find</span><input type="search" name="q" value="{{ f.q }}" maxlength="80" placeholder="Job, sub or topic"></label>
+      <noscript><button class="ws-btn">Show</button></noscript>
+    </form>
+    <div class="ws-states" role="group" aria-label="Status">
+      {% for key, label in states.items() %}<a href="{{ url_for('work', view=f.view, state=key, q=f.q or none) }}"{% if f.state == key %} aria-current="true"{% endif %}>{{ label }} <span>{{ counts[key] }}</span></a>{% endfor %}
+    </div>
+    {% for level, heading in [('blocked', 'Stopping work now'), ('watch', 'Needs a decision soon')] %}
+      {% set group = shown|selectattr('level', 'equalto', level)|list %}
+      {% if group %}
+      <h2 class="ws-group {{ level }}">{{ heading }}</h2>
+      <ul class="ws-rows">
+        {% for i in group %}
+        <li><a href="{{ url_for('work_item', item_id=i.id, view=f.view, state=f.state, q=f.q or none) }}"{% if item and i.id == item.id %} aria-current="true"{% endif %}>
+          <span class="ws-row-title">{{ i.title }}</span>
+          {% if i.dueLabel %}<span class="ws-due {{ 'hot' if i.dueLabel in ('Overdue', 'Today') }}">{{ i.dueLabel }}</span>{% endif %}
+          <span class="ws-row-sub">{{ i.jobName or 'Whole team' }}, {{ i.holderName }}{% if i.edited %}, edited{% endif %}{% if i.notes %}, {{ i.notes }} note{{ '' if i.notes == 1 else 's' }}{% endif %}</span>
+        </a></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    {% endfor %}
+    {% if not shown %}
+    <div class="ws-empty">
+      {% if f.q %}<p>Nothing here matches “{{ f.q }}”.</p><a href="{{ url_for('work', view=f.view, state=f.state) }}">Clear the search</a>
+      {% elif f.state != 'open' %}<p>{{ 'Items you move to later wait here until someone reopens them.' if f.state == 'later' else 'Approved items are kept here with who approved them.' }}</p>
+      {% elif f.view == 'mine' %}<p>Nothing is waiting on you.{% if not me.covers and not myOpen %} If you run a project manager's jobs, say whose and they show up here.{% endif %}</p>
+        {% if not me.covers %}<a href="{{ url_for('work_people') }}">Choose whose jobs you run</a>{% endif %}
+        <a href="{{ url_for('work', view='all') }}">See the whole team's work</a>
+      {% else %}<p>Nothing is open here.</p>{% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+  {% if item %}
+  {% set q = {'view': f.view, 'state': f.state, 'q': f.q or none} %}
+  <article class="ws-detail" aria-labelledby="item-title">
+    <a class="ws-back" href="{{ url_for('work', **q) }}">Back to the list</a>
+    <h1 id="item-title">{{ item.title }}</h1>
+    <p class="ws-facts">
+      {% if item.jobId %}<a href="{{ url_for('work_job', job_id=item.jobId) }}">{{ item.jobName }}</a>{% endif %}
+      <span>{{ item.kindLabel }}</span>
+      {% if item.dueLabel %}<span class="{{ 'hot' if item.dueLabel in ('Overdue', 'Today') }}">{{ 'Overdue' if item.dueLabel == 'Overdue' else 'Due ' ~ (item.dueLabel|lower if item.dueLabel in ('Today', 'Tomorrow') else item.dueLabel) }}</span>{% endif %}
+    </p>
+    {% if item.why %}<p class="ws-why">{{ item.why }}</p>{% endif %}
+
+    {% if item.body %}
+    <div class="ws-sheet {{ item.state }}">
+      <dl>
+        {% if item.to %}<div><dt>To</dt><dd>{{ item.to }}</dd></div>{% endif %}
+        {% if item.subject %}<div><dt>Subject</dt><dd>{{ item.subject }}</dd></div>{% endif %}
+        {% if item.amount %}<div><dt>Amount</dt><dd><b>${{ '{:,.0f}'.format(item.amount) }}</b></dd></div>{% endif %}
+      </dl>
+      <div class="ws-body" data-copy>{{ item.body }}</div>
+      {% if item.edited %}<p class="ws-dim">Edited by {{ item.edited.by }}, {{ item.edited.at|when }}</p>{% endif %}
+      {% if item.state == 'done' %}<p class="ws-stamp"><b>Approved</b><span>{{ item.record.by }}</span></p>{% endif %}
+    </div>
+    {% elif item.state == 'done' %}<p class="ws-stamp plain"><b>Handled</b><span>{{ item.record.by }}</span></p>
+    {% endif %}
+
+    {% if item.state == 'done' %}
+      {% if mail %}<div class="ws-actions"><a class="ws-btn primary" href="{{ mail }}">Open in my mail app</a><button type="button" class="ws-btn" data-copy-button hidden>Copy the text</button></div>
+      <p class="ws-dim">Benchmark has not sent this. It goes out when you send it.</p>
+      {% elif item.kind == 'slack' %}<p class="ws-dim">{{ item.record.detail }}.</p>{% endif %}
+    {% else %}
+      <div class="ws-actions">
+        {% if me.canApprove %}
+        <form method="post" action="{{ url_for('work_act', item_id=item.id, act='approve', **q) }}">{{ csrf(form_token) }}<input type="hidden" name="seen" value="{{ item.draftVersion }}"><button class="ws-btn primary">{{ item.action }}</button></form>
+        {% endif %}
+        {% if item.state == 'open' %}
+        <form method="post" action="{{ url_for('work_act', item_id=item.id, act='later', **q) }}">{{ csrf(form_token) }}<button class="ws-btn">Move to later</button></form>
+        {% else %}
+        <form method="post" action="{{ url_for('work_act', item_id=item.id, act='reopen', **q) }}">{{ csrf(form_token) }}<button class="ws-btn">Reopen</button></form>
+        {% endif %}
+      </div>
+      <p class="ws-dim">{{ outcome if me.canApprove else 'You can prepare this, but an approver has to approve it. Give it to one below.' }}</p>
+      {% if item.editable %}
+      <details class="ws-edit">
+        <summary>Edit the draft</summary>
+        <form method="post" action="{{ url_for('work_act', item_id=item.id, act='edit', **q) }}" data-guard>
+          {{ csrf(form_token) }}<input type="hidden" name="seen" value="{{ item.draftVersion }}">
+          {% if item.kind == 'email' %}<label>Subject <input name="subject" value="{{ item.subject }}" maxlength="{{ limits.subject }}"></label>{% endif %}
+          <label>Message <textarea name="body" rows="9" maxlength="{{ limits.body }}" required>
+{{ item.body }}</textarea></label>
+          <button class="ws-btn primary">Save the draft</button>
+        </form>
+        {% if item.edited %}<form method="post" action="{{ url_for('work_act', item_id=item.id, act='restore', **q) }}">{{ csrf(form_token) }}<input type="hidden" name="seen" value="{{ item.draftVersion }}"><button class="ws-link">Put back the original draft</button></form>{% endif %}
+      </details>
+      {% elif item.amount %}<p class="ws-dim">The wording is locked because the amount is computed from the contract.</p>{% endif %}
+
+      <form class="ws-assign" method="post" action="{{ url_for('work_act', item_id=item.id, act='assign', **q) }}">
+        {{ csrf(form_token) }}
+        <label>Who has this <select name="to" data-autosubmit>
+          {% if item.holder not in assignable %}<option value="" selected disabled>{{ item.holderName }}</option>{% endif %}
+          {% for key, name in assignable.items() %}<option value="{{ key }}"{{ ' selected' if key == item.holder }}>{{ name }}{{ ' (me)' if key == me.key }}</option>{% endfor %}
+        </select></label>
+        <noscript><button class="ws-btn">Give</button></noscript>
+      </form>
+    {% endif %}
+
+    <div class="ws-thread">
+      <h2>Notes and history</h2>
+      {% if item.log %}<ol>{% for e in item.log %}{{ event(e, acts) }}{% endfor %}</ol>{% endif %}
+      <form method="post" action="{{ url_for('work_act', item_id=item.id, act='note', **q) }}" data-guard>
+        {{ csrf(form_token) }}
+        <label for="note">Add a note for the team</label>
+        <textarea id="note" name="text" rows="2" maxlength="{{ limits.note }}" required></textarea>
+        <button class="ws-btn">Add note</button>
+      </form>
+    </div>
+  </article>
+  {% endif %}
+</div>
+{% endblock %}

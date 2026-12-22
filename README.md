@@ -44,6 +44,14 @@ What that means for the business:
 
 ---
 
+## The team workspace
+
+<img src="docs/images/screens/workspace-desktop.jpg" width="74%" alt="The team workspace: a shared list of open items on the left, one drafted email on the right with approve, move to later, edit and hand-off controls">
+
+Signed-in teammates share one list at `/work`. They can hand items to each other, edit a draft, leave notes, and approve. Admins choose who approves. Nobody can approve wording they haven't read: if a teammate edits a draft, the approval is refused until the new version is on screen. See [docs/TEAM.md](docs/TEAM.md).
+
+---
+
 ## Reviewing the code? Start here
 
 | Look at | Why |
@@ -149,7 +157,7 @@ flowchart LR
 | **Service** | Python 3.10+, Flask 3, Jinja, gunicorn, ruff |
 | **Front end** | Server-rendered HTML, plain JavaScript, design tokens for a paper-and-ink light mode and a navy dark mode, installable PWA |
 | **Infra** | Render (Blueprint), GitHub Actions (CI and a scheduled brief), n8n |
-| **Tests** | 177: 83 TypeScript (fixtures, property tests, cross-language webhook signatures) and 94 Python (routes, OAuth, Slack, automation API, webhooks, scheduler, security headers, deploy) |
+| **Tests** | 213: 83 TypeScript (fixtures, property tests, cross-language webhook signatures) and 130 Python (routes, the team workspace, Postgres, OAuth, Slack, automation API, webhooks, scheduler, security headers, deploy) |
 
 ## Design decisions
 
@@ -157,7 +165,7 @@ flowchart LR
 2. **Code computes, models phrase.** Dates, dollars and schedule logic are deterministic and tested. A model may only reword, and the guard enforces that.
 3. **Contract between layers.** One versioned snapshot (`schema: 1`), a drift test, and a schema check. The Python side never re-plans.
 4. **Honest numbers.** Time saved comes from per-task minutes in [`dashboard/assumptions.json`](dashboard/assumptions.json) and is always labeled an estimate. The landing page shows the demo's own numbers, not invented customer counts.
-5. **One worker, file-backed state.** It's the right size for a demo and a small team. The `JsonStore` interface is the seam for moving to Postgres.
+5. **One worker, one small document of state.** It's the right size for a demo and a small team. It lives in a file, or in one Postgres row when `DATABASE_URL` is set, so a host that wipes its disk doesn't lose the team's work.
 
 ## Run it locally
 
@@ -184,6 +192,7 @@ src/export/        snapshot.ts → dashboard/data/snapshot.json
 dashboard/         app.py (routes, CSRF, security headers), auth.py (OAuth), slack.py, brief.py,
                    portfolio.py (view models), store.py, wsgi.py, templates/, static/
 tests/             TypeScript fixture and property tests
+                   workspace.py, workspace_routes.py (the team workspace at /work)
 dashboard/tests/   Python tests
 dashboard/automation.py  bearer-token checks, canonical JSON, HMAC signing, webhook delivery with retries
 integrations/      n8n workflow templates and a signed webhook fixture
@@ -197,7 +206,7 @@ render.yaml        one-click deploy
 - **Approve from Slack:** interactive buttons on the same approval path, plus Gmail and Outlook drafts and SMS for blockers via n8n (see [docs/AUTOMATION.md](docs/AUTOMATION.md#7-more-automation-worth-adding)).
 - **Calendar:** a subscribable feed of the two-week look-ahead, then two-way Google Calendar.
 - **Real data in:** spreadsheet import first, then a Procore connector into the same `Portfolio` shape.
-- **Postgres** behind the `JsonStore` interface, and usage numbers (approval rate, edits before approval) to replace estimates with measurements.
+- **Usage numbers** (approval rate, edits before approval) to replace estimates with measurements.
 
 ## How this was built
 

@@ -35,6 +35,12 @@ services:
       # Exact addresses that may sign in, comma separated. Set this before turning sign-in on.
       - key: ALLOWED_EMAILS
         sync: false
+      # Who chooses which teammates may approve. Unset = everyone who signs in can.
+      - key: ADMIN_EMAILS
+        sync: false
+      # A Postgres address keeps team work when the free plan wipes the disk. See docs/TEAM.md.
+      - key: DATABASE_URL
+        sync: false
       - key: SLACK_BOT_TOKEN
         sync: false
       - key: SLACK_CHANNEL

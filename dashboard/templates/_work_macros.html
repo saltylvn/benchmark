@@ -1,0 +1,12 @@
+{% macro csrf(token) %}<input type="hidden" name="csrf" value="{{ token }}">{% endmacro %}
+
+{% macro status(s, label) %}<span class="ws-status {{ s }}">{{ label }}</span>{% endmacro %}
+
+{% macro event(e, acts, names_the_item=false) %}
+<li class="{{ 'is-note' if e.act == 'note' }}">
+  <p><b>{{ e.by }}</b> {{ acts[e.act] }}{% if e.act == 'assigned' %} <b>{{ e.text }}</b>{% endif %}{{ ':' if e.act == 'note' }}</p>
+  {% if e.act == 'note' %}<blockquote>{{ e.text }}</blockquote>{% elif e.text and e.act != 'assigned' %}<p class="ws-dim">{{ e.text }}</p>{% endif %}
+  {% if names_the_item %}{{ caller() }}{% endif %}
+  <small>{{ e.at|when }}</small>
+</li>
+{% endmacro %}

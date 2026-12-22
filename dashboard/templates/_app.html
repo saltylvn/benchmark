@@ -1,6 +1,6 @@
 {#- The team app: Today, Jobs, Team, Messages, Under the hood. Tabs switch on the URL hash, so they work with or without the server. -#}
 {% macro queue_card(i, show_owner=true) %}
-<article class="qcard {{ i.level }}" data-id="{{ i.id }}" data-owner="{{ i.owner }}" data-kind="{{ i.kind }}" data-label="{{ i.kindLabel or i.channel }}" data-minutes="{{ i.minutes or 0 }}">
+<article class="qcard {{ i.level }}" data-id="{{ i.id }}" data-owner="{{ i.owner }}" data-kind="{{ i.kind }}" data-label="{{ i.kindLabel or i.channel }}" data-minutes="{{ i.minutes or 0 }}" data-version="{{ i.draftVersion or 0 }}">
   <div class="qhead">
     <span class="pill {{ i.level }}">{{ i.kindLabel or i.channel }}</span>
     {% if i.jobId %}<span class="mono muted">{{ i.jobId }}</span>{% endif %}
@@ -60,6 +60,7 @@
       <p class="eyebrow">Morning sweep · {{ t.todayLabel }}</p>
       <h1><span data-count="blocked">{{ t.blockedCount }}</span> things are blocked. {{ t.draftCount }} follow-ups are already drafted.</h1>
       <p class="lede">The Coordinator checked {{ t.jobsTotal }} jobs, {{ t.subs|length }} subs, and {{ t.team|length }} PMs before anyone got in. Approve what's right, skip what isn't. Nothing goes out until someone approves it.</p>
+      {% if not static_mode %}<a class="btn demo" href="{{ url_for('work') }}">Open the team workspace</a>{% endif %}
       <button type="button" class="tour-start" data-tour-start>▶ Take the 1-minute tour</button>
     </div>
     <div class="kpis">

@@ -16,7 +16,7 @@ Every merge to `main` redeploys on its own.
 ## What the free plan means
 
 - **Sleep:** after 15 minutes with no visitors the site sleeps. The next visitor waits about a minute while it wakes up. Open it a minute before a meeting.
-- **Approvals reset:** approvals reset when the site restarts or redeploys. Demo visitors always start fresh anyway.
+- **Approvals reset:** approvals, notes and edits reset when the site restarts or redeploys, unless `DATABASE_URL` is set (see [TEAM.md](TEAM.md#keep-work-after-a-restart)). Demo visitors always start fresh anyway.
 - **8:00 brief:** the brief can't be relied on while the site sleeps, so `BRIEF_AT` is left off.
 - **Upgrade:** switch the plan to **Starter** in Render, about $7 a month on their pricing page. The site then stays awake. Add a disk mounted at `/var/data` and set `DASHBOARD_STATE_DIR=/var/data` to keep approvals.
 

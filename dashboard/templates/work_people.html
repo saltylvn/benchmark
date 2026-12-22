@@ -1,0 +1,48 @@
+{% extends "work_base.html" %}
+{% from "_work_macros.html" import csrf %}
+{% block title %}People{% endblock %}
+{% block main %}
+<h1>People</h1>
+<form class="ws-panel" method="post" action="{{ url_for('work_covers') }}">
+  {{ csrf(form_token) }}
+  <label>Whose jobs do you run? <select name="pm" data-autosubmit><option value="">Nobody's, only show what I'm given</option>{% for key, name in pms.items() %}<option value="{{ key }}"{{ ' selected' if key == me.covers }}>{{ name }}</option>{% endfor %}</select></label>
+  <noscript><button class="ws-btn">Save</button></noscript>
+  <p class="ws-dim">This decides what “My work” shows.</p>
+</form>
+
+<h2>Project managers this week</h2>
+<div class="ws-table" role="region" aria-label="Project managers" tabindex="0">
+<table>
+  <thead><tr><th>Name</th><th>Jobs</th><th class="num">Hours booked</th><th class="num">Open items</th></tr></thead>
+  <tbody>{% for w in load %}<tr>
+    <td data-label="Name"><a href="{{ url_for('work', view=w.personId) if w.personId != me.covers else url_for('work') }}">{{ w.name }}</a></td>
+    <td data-label="Jobs">{{ w.jobCards|map(attribute='name')|join(', ') }}</td>
+    <td data-label="Hours booked" class="num {{ 'hot' if w.load == 'heavy' }}">{{ w.hours }} of {{ w.capacity }}</td>
+    <td data-label="Open items" class="num">{{ w.open }}</td>
+  </tr>{% endfor %}</tbody>
+</table>
+</div>
+
+<h2>Who can sign in and what they can do</h2>
+{% if me.demo %}
+<p class="ws-dim">In a real workspace, teammates who sign in with Google or Slack are listed here. An admin sets each one to approver or member.</p>
+{% else %}
+{% if open_door %}<p class="ws-flash error">Anyone with a Google or Slack account can sign in right now. Set <code>ALLOWED_EMAILS</code> or <code>ALLOWED_EMAIL_DOMAINS</code> to limit it to your team.</p>{% endif %}
+{% if not admins_set %}<p class="ws-dim">Everyone who signs in can approve. To choose who can, set <code>ADMIN_EMAILS</code> to your own address.</p>{% endif %}
+<div class="ws-table" role="region" aria-label="Teammates" tabindex="0">
+<table>
+  <thead><tr><th>Name</th><th>Email</th><th>Runs jobs for</th><th>Last sign-in</th><th>Role</th></tr></thead>
+  <tbody>{% for m in listed %}<tr>
+    <td data-label="Name">{{ m.name }}{{ ' (me)' if m.key == me.key }}</td>
+    <td data-label="Email">{{ m.key }}</td>
+    <td data-label="Runs jobs for">{{ m.covers or 'Nobody' }}</td>
+    <td data-label="Last sign-in">{{ m.lastSeen|when if m.lastSeen else 'Not yet' }}</td>
+    <td data-label="Role">{% if me.role == 'admin' and m.role != 'admin' %}
+      <form method="post" action="{{ url_for('work_role') }}">{{ csrf(form_token) }}<input type="hidden" name="email" value="{{ m.key }}"><select name="role" aria-label="Role for {{ m.name }}" data-autosubmit>{% for r in ('approver', 'member') %}<option value="{{ r }}"{{ ' selected' if r == m.role }}>{{ roles[r] }}</option>{% endfor %}</select><noscript><button class="ws-btn">Save</button></noscript></form>
+      {% else %}{{ roles[m.role] }}{% endif %}</td>
+  </tr>{% endfor %}</tbody>
+</table>
+</div>
+{% endif %}
+<dl class="ws-dl">{% for r, label in roles.items() %}<div><dt>{{ label }}</dt><dd>{{ role_note[r] }}</dd></div>{% endfor %}</dl>
+{% endblock %}
