@@ -21,10 +21,12 @@ from flask import Flask, abort, flash, g, jsonify, redirect, render_template, re
 from . import auth
 from .automation import Webhooks, token_ok, token_status
 from .insights import DEFAULT_ASSUMPTIONS, DEFAULT_SNAPSHOT, SnapshotError, build_view, load_json, load_snapshot
-from .store import JsonStore
+from .store import StoreError, open_store
 from .brief import build_brief, send_brief, with_brief
 from .portfolio import build_team_view, client_view, landing
 from .slack import SlackConfig, SlackConnector
+from .workspace import Sandboxes, Workspace, drafted_text, overlay, role_of, unseen_edit_by
+from . import workspace_routes
 
 RUNS = {"thursday": "08:47 request", "morning": "Morning plan"}
 
@@ -70,8 +72,9 @@ def create_app(
     )
     connector = slack or SlackConnector(SlackConfig.from_env(env))
     app.extensions["slack"] = connector
-    # Approvals and the Slack log survive restarts when a state dir is set (python -m dashboard sets one).
-    store = JsonStore(Path(state_dir) / "state.json" if state_dir else None)
+    # Approvals, teamwork and the Slack log survive restarts with DATABASE_URL or a state dir
+    # (python -m dashboard sets one).
+    store = open_store(env, state_dir)
     app.extensions["store"] = store
     connector.audit = store.get("slackLog", []) or connector.audit
     connector.on_record = lambda record: store.append("slackLog", record)
@@ -82,6 +85,7 @@ def create_app(
         on_log=lambda record: store.append("webhookLog", record, keep=100),
     )
     app.extensions["webhooks"] = hooks
+    sandboxes = Sandboxes()
     # "Already posted?" and the post itself happen as one step, so two requests at once cannot both send.
     # A thread lock is enough because the service runs one worker (see wsgi.py).
     posting = threading.Lock()
@@ -94,6 +98,18 @@ def create_app(
         if user and user["provider"] == "demo":
             return dict(session.get("demoApprovals", {}))
         return store.get("approvals", {}).get(day, {})
+
+    def workspace_for(user: dict[str, str] | None) -> Workspace:
+        """The team's shared workspace, or a demo visitor's private one."""
+        day = snapshot()["portfolio"]["sweep"]["today"]
+        if user and user["provider"] == "demo":
+            if "sandbox" not in session:
+                session["sandbox"] = Sandboxes.new_id()
+            return Workspace(sandboxes.get(session["sandbox"]), day)
+        return Workspace(store, day)
+
+    def may_approve(user: dict[str, str]) -> bool:
+        return user["provider"] == "demo" or role_of(user["email"], env, store.get("members", {})) != "member"
 
     def csrf_token() -> str:
         if "csrf" not in session:
@@ -147,6 +163,15 @@ def create_app(
     @app.errorhandler(SnapshotError)
     def snapshot_error(error):
         return f"<h1>Benchmark needs fresh data</h1><p>{error}</p>", 503
+
+    @app.errorhandler(StoreError)
+    def store_error(error):
+        app.logger.error("Saved state is unreachable: %s", error)
+        message = "Benchmark can't reach its saved data right now. Try again in a minute, and check an item's status before approving it again."
+        if request.path.startswith("/api/"):
+            return jsonify({"error": message}), 503
+        return f"<h1>Try again in a minute</h1><p>{message}</p>", 503
+
     opener = auth_opener or auth._default_opener
 
     def view(run_key: str) -> dict[str, Any]:
@@ -157,7 +182,15 @@ def create_app(
         return build_view(snapshot(), load_json(Path(assumptions_path)), run_key)
 
     def current_user() -> dict[str, str] | None:
-        return session.get("user")
+        user = session.get("user")
+        if user and user["provider"] != "demo":
+            # Taking someone off the sign-in list ends their access now, not when their cookie expires.
+            try:
+                auth.check_allowed(user["email"], env)
+            except auth.AuthError:
+                session.clear()
+                return None
+        return user
 
     SLACK_FAILED = "Slack did not accept the message. A teammate can see why in the Slack log."
 
@@ -202,12 +235,16 @@ def create_app(
         snap = snapshot()
         assumptions = load_json(Path(assumptions_path))
         status = visible_status(user)
+        t = with_brief(build_team_view(snap, assumptions), snap, assumptions)
+        # A teammate may have reworded a draft in the workspace; show the words an approval would cover.
+        for item, now_reads in zip(t["queue"], overlay(t["queue"], workspace_for(user).items(), {}, {}), strict=True):
+            item.update({k: now_reads[k] for k in ("subject", "body", "draftVersion")})
         return render_template(
             "index.html",
             page="app",
             static_mode=False,
             v=build_view(snap, assumptions, "thursday"),
-            t=with_brief(build_team_view(snap, assumptions), snap, assumptions),
+            t=t,
             brief_at=env.get("BRIEF_AT", "").strip(),
             user=user,
             slack=status,
@@ -262,7 +299,8 @@ def create_app(
         session.clear()
         session.permanent = True
         session["user"] = user
-        return redirect(url_for("index"))
+        workspace_for(user).seen(user["email"], user["name"])
+        return redirect(url_for("work"))
 
     @app.post("/logout")
     def logout():
@@ -272,8 +310,8 @@ def create_app(
             session.clear()
         return redirect(url_for("index"))
 
-    def approvable(item_id: str) -> dict[str, Any] | None:
-        """Find what an approval refers to: a Coordinator draft, the digest, the day rewrite, or a heads-up."""
+    def approvable(item_id: str, work: dict[str, Any]) -> dict[str, Any] | None:
+        """Find what an approval refers to: a Coordinator draft (as last edited), the digest, the day rewrite, or a heads-up."""
         snap = snapshot()
         sweep = snap["portfolio"]["sweep"]
         if item_id == "digest":
@@ -282,6 +320,7 @@ def create_app(
             return {"label": "Maria's rewritten day", "slack": None}
         draft = next((d for d in sweep["drafts"] if d["id"] == item_id), None)
         if draft:
+            draft = drafted_text(draft, work)
             text = f"_For {draft['to']}:_ {draft['body']}" if draft["kind"] == "slack" else None
             return {"label": draft["subject"], "slack": text}
         risk = next((r for r in sweep["risks"] if r["id"] == item_id), None)
@@ -289,22 +328,30 @@ def create_app(
             return {"label": risk["title"], "slack": None}
         return None
 
-    def record_approval(item_id: str, act: Any, user: dict[str, str], via: str) -> tuple[dict[str, Any], int]:
+    def record_approval(item_id: str, act: Any, user: dict[str, str], via: str, seen: int | None = None) -> tuple[dict[str, Any], int]:
         """The one place an approval happens: from the page, or from an automation acting for a named person.
 
         An approval is final. Repeating it, or trying to move the item to later, returns the
         first record and posts nothing. A post that Slack refused is not recorded, so it can be retried.
+        ``seen`` is the draft version the person read; an edited draft can't be approved unseen.
         """
         if act not in ("approve", "skip"):
             return {"error": "Unknown action"}, 400
-        item = approvable(item_id)
-        if item is None:
-            return {"error": "That item is no longer in today's sweep"}, 404
+        if act == "approve" and not may_approve(user):
+            return {"error": "Your role can prepare work but not approve it. Ask an approver on your team"}, 403
         day = snapshot()["portfolio"]["sweep"]["today"]
+        workspace = workspace_for(user)
         with posting:
             done = approvals_for(day, user).get(item_id)
             if done and done["act"] in ("approve", act):
                 return done, 200
+            work = workspace.items()
+            editor = unseen_edit_by(item_id, work, seen) if act == "approve" else None
+            if editor:
+                return {"error": f"{editor} changed this draft. Read the new version, then approve it."}, 409
+            item = approvable(item_id, work)
+            if item is None:
+                return {"error": "That item is no longer in today's sweep"}, 404
             record = {"act": act, "by": user["name"], "at": datetime.now().strftime("%-I:%M %p"), "detail": "", "via": via}
             if act == "approve" and item["slack"]:
                 if user["provider"] == "demo":
@@ -320,10 +367,14 @@ def create_app(
                 session["demoApprovals"] = {**session.get("demoApprovals", {}), item_id: record}
             else:
                 store.put_in(["approvals", day, item_id], record)
+        workspace.record({"id": item_id, "title": item["label"]}, user["name"], "approved" if act == "approve" else "later", record["detail"] if item["slack"] else "")
         if user["provider"] != "demo":
             # Demo clicks stay private to the visitor; real approvals are announced to automations.
             hooks.emit("approval.recorded", {"day": day, "item": {"id": item_id, "label": item["label"]}, **record, "provider": user["provider"]})
         return record, 200
+
+    def version(value: Any) -> int | None:
+        return value if isinstance(value, int) else None
 
     @app.post("/api/approve")
     @signed_in
@@ -332,7 +383,7 @@ def create_app(
         if not expected or not secrets.compare_digest(request.headers.get("X-Form-Token", ""), expected):
             return jsonify({"error": "This page is out of date"}), 400
         body = request.get_json(silent=True) or {}
-        record, status = record_approval(str(body.get("id", "")), body.get("act"), current_user(), "app")
+        record, status = record_approval(str(body.get("id", "")), body.get("act"), current_user(), "app", version(body.get("draftVersion")))
         return jsonify(record), status
 
     # -- Automation API (/api/v1): bearer token, for n8n, GitHub Actions, scripts ---
@@ -350,9 +401,10 @@ def create_app(
 
         return wrapper
 
-    def queue_item(i: dict[str, Any]) -> dict[str, Any]:
+    def queue_item(i: dict[str, Any], work: dict[str, Any]) -> dict[str, Any]:
         keys = ("id", "kind", "kindLabel", "level", "owner", "ownerName", "jobId", "title", "why", "due", "dueLabel", "channel", "to", "subject", "amount", "minutes")
-        return {k: i.get(k) for k in keys}
+        # Send draftVersion back with an approval once a teammate has edited the draft.
+        return {**{k: i.get(k) for k in keys}, "draftVersion": work.get(i["id"], {}).get("edit", {}).get("version", 0)}
 
     @app.get("/api/v1/morning")
     @machine
@@ -362,7 +414,8 @@ def create_app(
         t = build_team_view(snap, assumptions)
         day = snap["portfolio"]["sweep"]["today"]
         done = store.get("approvals", {}).get(day, {})
-        waiting = [queue_item(i) for i in t["queue"] if i["id"] not in done]
+        work = workspace_for(None).items()
+        waiting = [queue_item(i, work) for i in t["queue"] if i["id"] not in done]
         return jsonify({
             "date": day,
             "company": t["company"],
@@ -381,7 +434,8 @@ def create_app(
         snap = snapshot()
         t = build_team_view(snap, load_json(Path(assumptions_path)))
         owner, level = request.args.get("owner"), request.args.get("level")
-        items = [queue_item(i) for i in t["queue"] if owner in (None, i["owner"]) and level in (None, i["level"])]
+        work = workspace_for(None).items()
+        items = [queue_item(i, work) for i in t["queue"] if owner in (None, i["owner"]) and level in (None, i["level"])]
         return jsonify({"date": snap["portfolio"]["sweep"]["today"], "items": items})
 
     @app.post("/api/v1/brief/send")
@@ -416,8 +470,25 @@ def create_app(
             auth.check_allowed(email, env)
         except auth.AuthError:
             return jsonify({"error": "That person is not on this team's sign-in list."}), 403
-        record, status = record_approval(str(body.get("id", "")), body.get("act"), {"name": name[:80], "email": email[:120], "provider": "automation"}, "api")
+        record, status = record_approval(str(body.get("id", "")), body.get("act"), {"name": name[:80], "email": email[:120], "provider": "automation"}, "api", version(body.get("draftVersion")))
         return jsonify(record), status
+
+    workspace_routes.register(
+        app,
+        workspace_routes.Services(
+            env=env,
+            snapshot=snapshot,
+            assumptions=lambda: load_json(Path(assumptions_path)),
+            current_user=current_user,
+            workspace_for=workspace_for,
+            approvals_for=approvals_for,
+            record_approval=record_approval,
+            may_approve=may_approve,
+            slack_status=visible_status,
+            csrf_token=csrf_token,
+            posting=posting,
+        ),
+    )
 
     # -- JSON API: the same data the page renders --------------------------
 

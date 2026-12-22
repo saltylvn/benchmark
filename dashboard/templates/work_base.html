@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{% block title %}Work{% endblock %} · Benchmark</title>
+  <meta name="theme-color" content="#f3f0e9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d1016" media="(prefers-color-scheme: dark)">
+  <link rel="manifest" href="{{ asset('manifest.webmanifest') }}">
+  <link rel="icon" type="image/svg+xml" href="{{ asset('icon.svg') }}">
+  <link rel="apple-touch-icon" href="{{ asset('apple-touch-icon.png') }}">
+  <link rel="stylesheet" href="{{ asset('dashboard.css') }}">
+  <link rel="stylesheet" href="{{ asset('workspace.css') }}">
+  <script src="{{ asset('workspace.js') }}" defer></script>
+</head>
+<body class="ws">
+<a class="ws-skip" href="#ws-main">Skip to the work</a>
+<div id="ws-root" data-version="{{ version }}" data-poll="{{ url_for('work_version') }}">
+  <header class="ws-top">
+    <a class="ws-brand" href="{{ url_for('work') }}"><span class="mark" aria-hidden="true">B</span><span><b>{{ t.company }}</b><small>{{ t.todayLabel }}</small></span></a>
+    <nav class="ws-nav" aria-label="Workspace">
+      {% for id, label, endpoint in [('queue', 'Work', 'work'), ('jobs', 'Jobs', 'work_jobs'), ('people', 'People', 'work_people'), ('activity', 'Activity', 'work_activity')] %}
+      <a href="{{ url_for(endpoint) }}"{% if here == id %} aria-current="page"{% endif %}>{{ label }}{% if id == 'queue' and myOpen %} <span class="ws-count" aria-label="{{ myOpen }} open for you">{{ myOpen }}</span>{% endif %}</a>
+      {% endfor %}
+    </nav>
+    <div class="ws-me">
+      <a href="{{ url_for('index') }}">Overview</a>
+      <span title="{{ user.email or 'Demo session' }}">{{ user.name }}</span>
+      <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ form_token }}"><button type="submit" class="ws-link">Sign out</button></form>
+    </div>
+  </header>
+  <main id="ws-main" class="ws-main {% block width %}{% endblock %}">
+    {% with flashes = get_flashed_messages(with_categories=true) %}
+      {% for cat, msg in flashes %}<p class="ws-flash {{ cat }}" role="status">{{ msg }}</p>{% endfor %}
+    {% endwith %}
+    {% block main %}{% endblock %}
+  </main>
+</div>
+<div class="ws-stale" hidden role="status"><span>A teammate changed something.</span> <button type="button" class="ws-btn">Show the latest</button></div>
+</body>
+</html>

@@ -1,0 +1,26 @@
+{% extends "work_base.html" %}
+{% from "_work_macros.html" import status %}
+{% block title %}Jobs{% endblock %}
+{% block main %}
+<div class="ws-head">
+  <h1>Jobs</h1>
+  <form method="get"><label>Run by <select name="pm" data-autosubmit><option value="">Everyone</option>{% for key, name in pms.items() %}<option value="{{ key }}"{{ ' selected' if key == pm }}>{{ name }}</option>{% endfor %}</select></label><noscript><button class="ws-btn">Show</button></noscript></form>
+</div>
+<div class="ws-table" role="region" aria-label="Jobs" tabindex="0">
+<table>
+  <thead><tr><th>Job</th><th>Status</th><th>Next milestone</th><th>Run by</th><th class="num">Complete</th><th class="num">Open items</th></tr></thead>
+  <tbody>
+  {% for j in rows %}
+    <tr>
+      <td data-label="Job"><a href="{{ url_for('work_job', job_id=j.jobId) }}">{{ j.name }}</a> <small>{{ j.jobId }}</small></td>
+      <td data-label="Status">{{ status(j.status, j.statusLabel) }}</td>
+      <td data-label="Next">{% if j.nextMilestone %}{{ j.nextMilestone.name }}, {{ j.nextLabel.split(' · ')[-1] }}{% else %}All done{% endif %}</td>
+      <td data-label="Run by">{{ j.pmName }}</td>
+      <td data-label="Complete" class="num">{{ j.percent }}%</td>
+      <td data-label="Open items" class="num">{{ waiting[j.jobId] or 'None' }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

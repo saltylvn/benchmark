@@ -1,0 +1,43 @@
+{% extends "work_base.html" %}
+{% from "_work_macros.html" import status %}
+{% block title %}{{ job.name }}{% endblock %}
+{% block main %}
+<a class="ws-back always" href="{{ url_for('work_jobs') }}">All jobs</a>
+<div class="ws-head"><h1>{{ job.name }}</h1>{{ status(job.status, job.statusLabel) }}</div>
+<p class="ws-why">{{ job.reason }}</p>
+<div class="ws-cols">
+  <div>
+    <h2>What needs doing</h2>
+    {% if related %}
+    <ul class="ws-rows boxed">
+      {% for i in related %}<li><a href="{{ url_for('work_item', item_id=i.id, view='all', state=i.state) }}"><span class="ws-row-title">{{ i.title }}</span><span class="ws-due {{ 'hot' if i.state == 'open' and i.dueLabel in ('Overdue', 'Today') }}">{{ states[i.state] if i.state != 'open' else i.dueLabel }}</span><span class="ws-row-sub">{{ i.holderName }}</span></a></li>{% endfor %}
+    </ul>
+    {% else %}<p class="ws-dim">Nothing was flagged on this job this morning.</p>{% endif %}
+
+    <h2>Next two weeks</h2>
+    {% if days %}
+    <dl class="ws-days">
+      {% for d in days %}<div><dt>{{ d.label }}</dt><dd>{% for e in d.events %}<p>{{ e.title }} <small>{{ e.kind }}</small>{% if e.note %}<br><small class="{{ 'hot' if e.flag == 'blocked' }}">{{ e.note }}</small>{% endif %}</p>{% endfor %}</dd></div>{% endfor %}
+    </dl>
+    {% else %}<p class="ws-dim">Nothing is booked in the next two weeks.</p>{% endif %}
+  </div>
+  <div>
+    <h2>Milestones</h2>
+    <p class="ws-dim">{{ job.percent }}% complete</p>
+    <ol class="ws-miles">
+      {% for m in job.milestones %}<li class="{{ m.state }}"><span>{{ m.name }}</span><small>{% if m.done %}Done {{ m.done|short_date }}{% elif m.state == 'late' %}{{ m.daysLate }} days late{% else %}Planned {{ m.planned|short_date }}{% endif %}</small></li>{% endfor %}
+    </ol>
+    <h2>Details</h2>
+    <dl class="ws-dl">
+      <div><dt>Run by</dt><dd>{{ job.pmName }}</dd></div>
+      <div><dt>Client</dt><dd>{{ job.client }}</dd></div>
+      <div><dt>Address</dt><dd>{{ job.address }}</dd></div>
+      <div><dt>Contract</dt><dd>${{ '{:,.0f}'.format(job.contract) }}</dd></div>
+      {% if job.lender %}<div><dt>Lender</dt><dd>{{ job.lender }}</dd></div>{% endif %}
+      {% if job.closingLabel %}<div><dt>Closing</dt><dd>{{ job.closingLabel }}</dd></div>{% endif %}
+      <div><dt>Slack</dt><dd>{{ job.channel }}</dd></div>
+    </dl>
+    <p><a href="{{ url_for('client_page', job_id=job.jobId) }}">Preview the client's page</a></p>
+  </div>
+</div>
+{% endblock %}
