@@ -2,8 +2,11 @@
 
 import io
 import json
+import threading
+import time
 import unittest
 import urllib.error
+from datetime import datetime
 
 from dashboard import automation
 from dashboard.app import create_app
@@ -53,12 +56,21 @@ class SlackOpener:
         return Response(json.dumps({"ok": True, "channel": "C1", "ts": "1"}).encode())
 
 
-def make(env=None, receiver=None, send=False):
-    slack_opener = SlackOpener()
+def make(env=None, receiver=None, send=False, slack_opener=None, **kwargs):
+    slack_opener = slack_opener or SlackOpener()
     slack = SlackConnector(SlackConfig(bot_token="xoxb-test", channel="C1", send_enabled=send), opener=slack_opener)
     base = {"AUTOMATION_TOKEN": TOKEN, "WEBHOOK_URLS": "https://hooks.example.com/benchmark", "WEBHOOK_SECRET": SECRET}
-    app = create_app(slack=slack, env={**base, **(env or {})}, webhook_opener=receiver or Receiver(), webhook_background=False)
+    app = create_app(slack=slack, env={**base, **(env or {})}, webhook_opener=receiver or Receiver(), webhook_background=False, **kwargs)
     return app, app.test_client(), slack_opener
+
+
+def posts(slack_opener):
+    return [r for r in slack_opener.requests if r.full_url.endswith("chat.postMessage")]
+
+
+def approve(client, act="approve", name="Renee Walsh", item="D1"):
+    by = {"name": name, "email": f"{name.split()[0].lower()}@example.com"}
+    return client.post("/api/v1/approvals", headers=bearer(), json={"id": item, "act": act, "by": by})
 
 
 def bearer(token=TOKEN):
@@ -138,6 +150,15 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(len(posts), 2)
         self.assertEqual([c.headers["X-benchmark-event"] for c in receiver.calls], ["brief.sent", "brief.sent"])
 
+    def test_the_next_day_gets_its_own_brief_even_when_the_snapshot_has_not_changed(self):
+        clock = [datetime(2026, 12, 22, 8, 0)]
+        _, client, slack = make(send=True, now=lambda: clock[0])
+        send = lambda: client.post("/api/v1/brief/send", headers=bearer()).get_json()["result"]  # noqa: E731
+        self.assertEqual([send(), send()], ["sent", "already-sent"])
+        clock[0] = datetime(2026, 12, 23, 8, 0)
+        self.assertEqual([send(), send()], ["sent", "already-sent"])
+        self.assertEqual(len(posts(slack)), 2)
+
     def test_approval_needs_a_named_person_on_the_allow_list(self):
         _, client, _ = make(env={"ALLOWED_EMAILS": "renee@example.com"})
         self.assertEqual(client.post("/api/v1/approvals", headers=bearer(), json={"id": "D1", "act": "approve"}).status_code, 400)
@@ -157,6 +178,57 @@ class ApiTest(unittest.TestCase):
         _, client, _ = make()
         response = client.post("/api/v1/approvals", headers=bearer(), json={"id": "D999", "act": "approve", "by": {"name": "R", "email": "r@example.com"}})
         self.assertEqual(response.status_code, 404)
+
+
+class ApproveOnceTest(unittest.TestCase):
+    def test_a_second_approval_returns_the_first_and_posts_nothing(self):
+        receiver = Receiver()
+        _, client, slack = make(receiver=receiver, send=True)
+        first = approve(client, name="Renee Walsh")
+        second = approve(client, name="Omar Reyes")
+        self.assertEqual((first.status_code, second.status_code), (200, 200))
+        self.assertEqual(second.get_json(), first.get_json())
+        self.assertEqual(len(posts(slack)), 1)
+        self.assertEqual(len(receiver.calls), 1)
+
+    def test_two_people_approving_at_the_same_moment_post_once(self):
+        class SlowSlack(SlackOpener):
+            def __call__(self, request, timeout=None):
+                time.sleep(0.1)
+                return super().__call__(request, timeout)
+
+        app, _, slack = make(send=True, slack_opener=SlowSlack())
+        threads = [threading.Thread(target=approve, args=(app.test_client(),), kwargs={"name": n}) for n in ("Renee Walsh", "Omar Reyes")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(posts(slack)), 1)
+
+    def test_an_approved_item_cannot_be_moved_to_later(self):
+        app, client, _ = make(send=True)
+        approve(client)
+        self.assertEqual(approve(client, act="skip").get_json()["act"], "approve")
+        self.assertEqual(app.extensions["store"].get("approvals")["2026-03-12"]["D1"]["act"], "approve")
+
+    def test_an_item_moved_to_later_can_still_be_approved(self):
+        _, client, slack = make(send=True)
+        approve(client, act="skip")
+        self.assertEqual(approve(client).get_json()["act"], "approve")
+        self.assertEqual(len(posts(slack)), 1)
+
+    def test_a_failed_post_can_be_tried_again(self):
+        class FlakySlack(SlackOpener):
+            def __call__(self, request, timeout=None):
+                response = super().__call__(request, timeout)
+                if len(posts(self)) == 1:
+                    raise urllib.error.URLError("down")
+                return response
+
+        _, client, slack = make(send=True, slack_opener=FlakySlack())
+        self.assertEqual(approve(client).status_code, 502)
+        self.assertEqual(approve(client).status_code, 200)
+        self.assertEqual(len(posts(slack)), 2)
 
 
 class WebhookDeliveryTest(unittest.TestCase):

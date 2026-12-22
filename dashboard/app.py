@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import os
 import secrets
+import threading
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from functools import wraps
 from pathlib import Path
@@ -49,6 +51,7 @@ def create_app(
     state_dir: Path | str | None = None,
     webhook_opener: Any = None,
     webhook_background: bool = True,
+    now: Callable[[], datetime] = datetime.now,
 ) -> Flask:
     env = dict(os.environ if env is None else env)
     app = Flask(__name__)
@@ -79,13 +82,15 @@ def create_app(
         on_log=lambda record: store.append("webhookLog", record, keep=100),
     )
     app.extensions["webhooks"] = hooks
+    # "Already posted?" and the post itself happen as one step, so two requests at once cannot both send.
+    # A thread lock is enough because the service runs one worker (see wsgi.py).
+    posting = threading.Lock()
 
     def snapshot() -> dict[str, Any]:
         return load_snapshot(Path(snapshot_path))
 
-    def approvals_for(day: str) -> dict[str, Any]:
+    def approvals_for(day: str, user: dict[str, str] | None) -> dict[str, Any]:
         # Demo visitors each start fresh: their approvals live in their own session, never the shared store.
-        user = current_user()
         if user and user["provider"] == "demo":
             return dict(session.get("demoApprovals", {}))
         return store.get("approvals", {}).get(day, {})
@@ -207,7 +212,7 @@ def create_app(
             user=user,
             slack=status,
             audit=list(reversed(visible_audit(user)))[:8],
-            approvals=approvals_for(snap["portfolio"]["sweep"]["today"]),
+            approvals=approvals_for(snap["portfolio"]["sweep"]["today"], user),
             form_token=csrf_token(),
         )
 
@@ -285,28 +290,37 @@ def create_app(
         return None
 
     def record_approval(item_id: str, act: Any, user: dict[str, str], via: str) -> tuple[dict[str, Any], int]:
-        """The one place an approval happens: from the page, or from an automation acting for a named person."""
+        """The one place an approval happens: from the page, or from an automation acting for a named person.
+
+        An approval is final. Repeating it, or trying to move the item to later, returns the
+        first record and posts nothing. A post that Slack refused is not recorded, so it can be retried.
+        """
         if act not in ("approve", "skip"):
             return {"error": "Unknown action"}, 400
         item = approvable(item_id)
         if item is None:
             return {"error": "That item is no longer in today's sweep"}, 404
-        record = {"act": act, "by": user["name"], "at": datetime.now().strftime("%-I:%M %p"), "detail": "", "via": via}
-        if act == "approve" and item["slack"]:
-            if user["provider"] == "demo":
-                result = connector.preview(item["slack"], context=item["label"], approved_by=user["name"])
-            else:
-                result = connector.send(item["slack"], context=item["label"], approved_by=f"{user['name']} ({user['email']})")
-            record["detail"] = {"sent": "Posted to Slack", "dry-run": "Preview only: nothing was posted", "error": result["detail"]}[result["result"]]
-            if result["result"] == "error":
-                return {"error": SLACK_FAILED}, 502
-        elif act == "approve":
-            record["detail"] = "Saved as approved. Calendar, email, and invoices stay drafts in this demo"
         day = snapshot()["portfolio"]["sweep"]["today"]
-        if user["provider"] == "demo":
-            session["demoApprovals"] = {**session.get("demoApprovals", {}), item_id: record}
-        else:
-            store.put_in(["approvals", day, item_id], record)
+        with posting:
+            done = approvals_for(day, user).get(item_id)
+            if done and done["act"] in ("approve", act):
+                return done, 200
+            record = {"act": act, "by": user["name"], "at": datetime.now().strftime("%-I:%M %p"), "detail": "", "via": via}
+            if act == "approve" and item["slack"]:
+                if user["provider"] == "demo":
+                    result = connector.preview(item["slack"], context=item["label"], approved_by=user["name"])
+                else:
+                    result = connector.send(item["slack"], context=item["label"], approved_by=f"{user['name']} ({user['email']})")
+                record["detail"] = {"sent": "Posted to Slack", "dry-run": "Preview only: nothing was posted", "error": result["detail"]}[result["result"]]
+                if result["result"] == "error":
+                    return {"error": SLACK_FAILED}, 502
+            elif act == "approve":
+                record["detail"] = "Saved as approved. Calendar, email, and invoices stay drafts in this demo"
+            if user["provider"] == "demo":
+                session["demoApprovals"] = {**session.get("demoApprovals", {}), item_id: record}
+            else:
+                store.put_in(["approvals", day, item_id], record)
+        if user["provider"] != "demo":
             # Demo clicks stay private to the visitor; real approvals are announced to automations.
             hooks.emit("approval.recorded", {"day": day, "item": {"id": item_id, "label": item["label"]}, **record, "provider": user["provider"]})
         return record, 200
@@ -376,13 +390,17 @@ def create_app(
         body = request.get_json(silent=True) or {}
         snap = snapshot()
         day = snap["portfolio"]["sweep"]["today"]
-        if store.get("briefSent") == day and not body.get("force"):
-            return jsonify({"result": "already-sent", "date": day})
-        result = send_brief(connector, build_brief(snap, load_json(Path(assumptions_path))))
-        if result["result"] == "error":
-            return jsonify({"result": "error", "detail": SLACK_FAILED}), 502
+        # Once per calendar day, not per snapshot: the snapshot's date only moves when it is exported again.
+        sent_on = now().date().isoformat()
+        with posting:
+            if store.get("briefSent") == sent_on and not body.get("force"):
+                return jsonify({"result": "already-sent", "date": day})
+            result = send_brief(connector, build_brief(snap, load_json(Path(assumptions_path))))
+            if result["result"] == "error":
+                return jsonify({"result": "error", "detail": SLACK_FAILED}), 502
+            if result["result"] == "sent":
+                store.set("briefSent", sent_on)
         if result["result"] == "sent":
-            store.set("briefSent", day)
             hooks.emit("brief.sent", {"day": day, "channel": connector.config.channel})
         return jsonify({"result": result["result"], "detail": result["detail"], "date": day})
 

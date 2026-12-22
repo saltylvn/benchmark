@@ -46,6 +46,38 @@ describe("rewrite guard", () => {
     assert.equal(guardRewrite(DRAFT, DRAFT.replace("J-1042", "your job")).accepted, false);
   });
 
+  const NOTE =
+    "Hi Dana, the framers arrive Thursday at 9:00 AM. Call Luis Ortega at 303-555-0142. Bright Spark needs 3 trusses by 3/20. Two crews start today.";
+  const changed: [string, string, string][] = [
+    ["a weekday", "Thursday", "Friday"],
+    ["a short clock time", "9:00 AM", "7:00 AM"],
+    ["morning to evening", "9:00 AM", "9:00 PM"],
+    ["a phone number", "303-555-0142", "303-555-0199"],
+    ["a person", "Luis Ortega", "Mark Reed"],
+    ["who is greeted", "Dana", "Sam"],
+    ["a company that opens a sentence", "Bright Spark", "Clearwater Plumbing"],
+    ["a count", "3 trusses", "5 trusses"],
+    ["a spelled-out count", "Two crews", "Three crews"],
+    ["a numeric date", "3/20", "3/27"],
+    ["a relative day", "today", "tomorrow"],
+  ];
+  for (const [what, from, to] of changed) {
+    it(`rejects a rewrite that changes ${what}`, () => {
+      assert.equal(guardRewrite(NOTE, NOTE.replace(from, to)).accepted, false);
+    });
+  }
+
+  it("rejects a new name at the start of a sentence", () => {
+    assert.equal(guardRewrite(NOTE, `${NOTE} Dave will meet them.`).accepted, false);
+  });
+
+  it("accepts a restyle that keeps names, days, phones and counts", () => {
+    const rewrite =
+      "Hello Dana. Please note the framers get here Thurs at 9 am. Luis Ortega is on 303-555-0142. We need 3 trusses for Bright Spark by 3/20, and 2 crews start today. Thanks!";
+    const result = guardRewrite(NOTE, rewrite);
+    assert.equal(result.accepted, true, result.reason);
+  });
+
   it("rejects runaway length and empty output", () => {
     assert.equal(guardRewrite(DRAFT, DRAFT + " ".padEnd(400, "x")).reason, "rewrite grew too long");
     assert.equal(guardRewrite(DRAFT, "   ").reason, "empty rewrite");
