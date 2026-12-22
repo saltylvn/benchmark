@@ -111,7 +111,7 @@ flowchart LR
 
 - **Coordinator** ([`src/agents/coordinator.ts`](src/agents/coordinator.ts)): a pure function of the portfolio and the date. It runs 11 checks across every job, sub and PM, returns `risks`, `drafts`, `statuses`, `workload` and a step log, and never sends anything. Every risk carries a stable `key`, so [`changes.ts`](src/agents/changes.ts) can diff two mornings into "slipped / moved forward / new".
 - **Supervisor team** ([`src/orchestrator/supervisor.ts`](src/orchestrator/supervisor.ts)): a request-level workflow (Intake → Researcher → Planner → **Critic** → Executor → Brief). The Critic scores each plan against the PM's rules and sends rejected plans back, so the run includes a real reject-and-retry. Only the supervisor routes, and specialists never call each other.
-- **Language models are optional and guarded.** Mock mode is the default. A live model may only restyle prose. [`guard.ts`](src/providers/guard.ts) extracts every time, dollar amount, ID, date, percent, channel and email from the draft, and rejects a rewrite that drops, changes or adds one, or grows more than 1.6×.
+- **Language models are optional and guarded.** Mock mode is the default. A live model may only restyle prose. [`guard.ts`](src/providers/guard.ts) extracts every time, dollar amount, number, ID, date, weekday, percent, phone number, name, channel and email from the draft, and rejects a rewrite that drops, changes or adds one, or grows more than 1.6×.
 
 ## Integrations and APIs
 
@@ -149,7 +149,7 @@ flowchart LR
 | **Service** | Python 3.10+, Flask 3, Jinja, gunicorn, ruff |
 | **Front end** | Server-rendered HTML, plain JavaScript, design tokens for a paper-and-ink light mode and a navy dark mode, installable PWA |
 | **Infra** | Render (Blueprint), GitHub Actions (CI and a scheduled brief), n8n |
-| **Tests** | 158: 70 TypeScript (fixtures, property tests, cross-language webhook signatures) and 88 Python (routes, OAuth, Slack, automation API, webhooks, scheduler, security headers, deploy) |
+| **Tests** | 177: 83 TypeScript (fixtures, property tests, cross-language webhook signatures) and 94 Python (routes, OAuth, Slack, automation API, webhooks, scheduler, security headers, deploy) |
 
 ## Design decisions
 
