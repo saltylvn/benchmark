@@ -128,7 +128,7 @@ flowchart LR
 | **Slack** | Bot token (`auth.test` for status, cached 60 s; `chat.postMessage` to send) or an incoming webhook restricted to `hooks.slack.com`. Every send and preview goes to an audit log. Two locks: `SLACK_SEND_ENABLED=1` **and** a signed-in approver. Demo sessions can never post. |
 | **Sign in with Google / Slack** | OAuth authorization-code flow with a `state` check, userinfo for name and email, refusal of unverified emails, and an `ALLOWED_EMAILS` / `ALLOWED_EMAIL_DOMAINS` allowlist. |
 | **Automation API** | `/api/v1/morning`, `/api/v1/queue`, `POST /api/v1/brief/send` (idempotent per day), and `POST /api/v1/approvals` (a named, allowlisted approver required). Bearer token, constant-time compare, off unless configured. See [docs/AUTOMATION.md](docs/AUTOMATION.md). |
-| **Signed webhooks** | `approval.recorded` and `brief.sent`, sent as canonical JSON with an HMAC-SHA256 signature and timestamp (replay window), background delivery, retries with backoff on 5xx/429/network errors, and a delivery log. Demo clicks are never sent. |
+| **Signed webhooks** | `approval.recorded`, `approval.undone` and `brief.sent`, sent as canonical JSON with an HMAC-SHA256 signature and timestamp (replay window), background delivery, retries with backoff on 5xx/429/network errors, and a delivery log. Demo clicks are never sent. |
 | **GitHub Actions scheduler** | [`morning-brief.yml`](.github/workflows/morning-brief.yml) wakes the service and posts the 8:00 brief on weekdays, for free. Safe to retry. |
 | **n8n templates** | [`integrations/n8n/`](integrations/n8n): approvals → Google Sheets (with signature verification) and a 7:55 digest → Slack. A cross-language test proves Python-signed events verify in the template's JavaScript. |
 | **App JSON API** | `/api/team`, `/api/snapshot`, `/api/runs/<key>`, `/api/slack/status`, `/api/slack/audit`, and `POST /api/approve` (session plus per-session CSRF token). |
@@ -157,7 +157,7 @@ flowchart LR
 | **Service** | Python 3.10+, Flask 3, Jinja, gunicorn, ruff |
 | **Front end** | Server-rendered HTML, plain JavaScript, design tokens for a paper-and-ink light mode and a navy dark mode, installable PWA |
 | **Infra** | Render (Blueprint), GitHub Actions (CI and a scheduled brief), n8n |
-| **Tests** | 213: 83 TypeScript (fixtures, property tests, cross-language webhook signatures) and 130 Python (routes, the team workspace, Postgres, OAuth, Slack, automation API, webhooks, scheduler, security headers, deploy) |
+| **Tests** | 254: 83 TypeScript (fixtures, property tests, cross-language webhook signatures) and 171 Python (routes, the team workspace, Postgres, OAuth, Slack, automation API, webhooks, scheduler, security headers, deploy) |
 
 ## Design decisions
 

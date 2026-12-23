@@ -97,7 +97,7 @@
     fetch('/api/approve', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Form-Token': state.token },
-      body: JSON.stringify({ id: id, act: which, draftVersion: Number(card.dataset.version || 0) }),
+      body: JSON.stringify({ id: id, act: which, draftVersion: Number(card.dataset.version || 0), stamp: card.dataset.stamp || undefined }),
     }).then(function (res) {
       return res.json().then(function (body) { if (!res.ok) { var err = new Error(body.error || 'Request failed'); err.final = res.status === 403; throw err; } return body; });
     }).then(function (rec) {
@@ -107,6 +107,7 @@
       buttons.forEach(function (b) { b.disabled = false; });
       var r = card.querySelector('.result');
       r.hidden = false;
+      r.classList.add('failed');
       r.textContent = err.message.replace(/\.$/, '') + (err.final ? '.' : '. Reload the page and try again.');
     });
   }

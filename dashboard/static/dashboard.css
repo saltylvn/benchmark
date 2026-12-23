@@ -317,6 +317,7 @@ details summary { cursor: pointer; font-weight: 600; margin: 6px 0; min-height: 
 .qactions button:disabled { opacity: .45; cursor: default; }
 .qactions .saves { margin-left: auto; font-size: 12.5px; color: var(--good); font-weight: 600; }
 .qcard .result { margin: 0; font-size: 13px; font-weight: 600; color: var(--good); }
+.qcard .result.failed { color: var(--bad); }
 .qcard.is-done { opacity: .62; border-left-color: var(--good); }
 .qcard.is-done .why, .qcard.is-done .draft, .qcard.is-done .qactions { display: none; }
 .qcard.is-skipped { border-left-color: var(--line-strong); }
