@@ -2,7 +2,7 @@ flask>=3.1.3,<4
 # Production web server (Render, or any Linux host). Not needed for python -m dashboard.
 gunicorn>=27.0.1,<28
 # Only used when DATABASE_URL is set (keeps team work when the host wipes its disk).
-psycopg[binary]>=3.3,<4
+psycopg[binary]>=3.3.10,<4
 # Reads and writes the job spreadsheet (/work/import).
 openpyxl>=3.1.5,<4
 # Time zone data, for hosts that ship without it.
