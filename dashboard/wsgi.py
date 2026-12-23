@@ -21,4 +21,4 @@ app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 if os.environ.get("BRIEF_AT", "").strip():
     from .brief import start_scheduler
 
-    start_scheduler(app.extensions["slack"], os.environ["BRIEF_AT"].strip(), text=app.extensions["team_brief"])
+    start_scheduler(app.extensions["slack"], os.environ["BRIEF_AT"].strip(), text=app.extensions["team_brief"], after=app.extensions["after_brief"])

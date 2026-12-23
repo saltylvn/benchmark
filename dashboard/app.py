@@ -27,7 +27,7 @@ from .brief import build_brief, send_brief, with_brief
 from .portfolio import build_team_view, client_view, landing
 from .slack import SlackConfig, SlackConnector
 from .workspace import LIVE_DAY, POSTED, TO_SEND, Sandboxes, WorkError, Workspace, current_approvals, drafted_text, mention_billed, overlay, role_of, stamp, unseen_edit_by
-from . import import_routes, workspace_routes
+from . import import_routes, slack_actions, workspace_routes
 
 RUNS = {"thursday": "08:47 request", "morning": "Morning plan"}
 
@@ -381,6 +381,7 @@ def create_app(
             return {"error": "Unknown action"}, 400
         if act == "approve" and not may_approve(user):
             return {"error": "Your role can prepare work but not approve it. Ask an approver on your team"}, 403
+        brief_ts = None
         with posting:
             # Read under the lock, so an import can't swap the list between the check and the post.
             snap = snapshot(user)
@@ -421,6 +422,7 @@ def create_app(
                         return {"error": SLACK_UNSURE}, 502
                     workspace.release(item_id)
                     return {"error": SLACK_FAILED}, 502
+                brief_ts = result.get("ts") if item_id == "digest" else None
             elif act == "approve":
                 record["detail"] = "Saved as approved. Calendar, email, and invoices stay drafts in this demo"
             if user["provider"] == "demo":
@@ -432,6 +434,8 @@ def create_app(
         if user["provider"] != "demo":
             # Demo clicks stay private to the visitor; real approvals are announced to automations.
             hooks.emit("approval.recorded", {"day": today, "item": {"id": item_id, "label": item["label"]}, **record, "provider": user["provider"]})
+        if brief_ts and app.extensions["after_brief"]:
+            app.extensions["after_brief"](brief_ts)
         return record, 200
 
     def settle(item: dict[str, Any], user: dict[str, str], posted: bool) -> None:
@@ -557,7 +561,7 @@ def create_app(
         with posting:
             if store.get("briefSent") == sent_on and not body.get("force"):
                 return jsonify({"result": "already-sent", "date": day})
-            result = send_brief(connector, team_brief())
+            result = send_brief(connector, team_brief(), after=app.extensions["after_brief"])
             if result["result"] == "error":
                 if result.get("unsure"):
                     # It may be in the channel already, so a scheduled retry must not post it again. "force" still can.
@@ -602,6 +606,7 @@ def create_app(
     )
     pages = workspace_routes.register(app, services)
     import_routes.register(app, services, pages, sample=sample, store_for=store_for, now=now)
+    app.extensions["after_brief"] = slack_actions.register(app, services, connector, public_url(env), background=webhook_background)
 
     # -- JSON API: the same data the page renders --------------------------
 

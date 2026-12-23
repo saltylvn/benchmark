@@ -17,6 +17,7 @@ Benchmark drafts work for construction teams and must never act on its own. The 
 | **Browser** | CSP with a per-response script nonce (no inline scripts without it), `object-src 'none'`, `frame-ancestors 'none'`, `nosniff`, `X-Frame-Options: DENY`, COOP/CORP `same-origin`, a restrictive `Permissions-Policy`, and HSTS on HTTPS. API responses are `no-store`. Request bodies are capped at 64 KB. |
 | **Automation API** | Bearer token of 32+ characters, compared in constant time. A browser session does not unlock it. Approvals through the API need a named, allowlisted person. |
 | **Webhooks** | HMAC-SHA256 over `timestamp.body` with a 5-minute replay window, https-only receivers, query strings redacted from logs, and bounded retries. |
+| **Slack buttons** | `/slack/actions` accepts only requests signed with the app's signing secret (HMAC-SHA256, 5-minute window). The person is looked up with Slack, must belong to this workspace with a confirmed email on the sign-in list, and then passes the same role and draft-version checks as the website. |
 | **Secrets** | Environment variables only (Render, GitHub Actions secrets). `.env` is gitignored, and `.env.example` holds no values. The git history was scanned for keys before going public. |
 | **Supply chain** | No runtime npm dependencies, and small pinned ranges for Python. Dependabot is enabled for npm, pip and Actions. CI runs `pip-audit` and `npm audit`. CodeQL scans the code once the repository is public. |
 

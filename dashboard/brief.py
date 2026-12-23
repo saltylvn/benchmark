@@ -28,6 +28,8 @@ from .slack import SlackConfig, SlackConnector
 from .store import DEFAULT_STATE_DIR, StoreError, open_store
 
 MAX_ITEMS = 6
+#: Posts the buttons in the brief's thread, given the brief's ts. None when buttons are off.
+After = Callable[[str], None]
 log = logging.getLogger(__name__)
 
 
@@ -93,8 +95,13 @@ def with_brief(t: dict[str, Any], snapshot: dict[str, Any], assumptions: dict[st
     return t
 
 
-def send_brief(connector: SlackConnector, text: str, label: str = "Morning brief") -> dict[str, Any]:
-    return connector.send(text, context=label, approved_by="Benchmark schedule")
+def send_brief(connector: SlackConnector, text: str, label: str = "Morning brief", after: After | None = None) -> dict[str, Any]:
+    if after:
+        text += "\n_Or approve the most urgent ones in this message's thread._"
+    result = connector.send(text, context=label, approved_by="Benchmark schedule")
+    if after and result["result"] == "sent":
+        after(result["ts"])
+    return result
 
 
 def start_scheduler(
@@ -105,6 +112,7 @@ def start_scheduler(
     now: Callable[[], datetime] = datetime.now,
     sleep: Callable[[float], None] = time.sleep,
     text: Callable[[], str] | None = None,
+    after: After | None = None,
 ) -> threading.Thread:
     """Post the team brief once a day at ``at`` (HH:MM, local time). ``text`` writes it; the default reads the sample."""
     hour, minute = (int(x) for x in at.split(":"))
@@ -115,7 +123,7 @@ def start_scheduler(
         if (current.hour, current.minute) >= (hour, minute) and state["last"] != current.date():
             state["last"] = current.date()
             brief = text() if text else build_brief(load_snapshot(snapshot_path), load_json(assumptions_path))
-            send_brief(connector, brief, label=f"Morning brief {current:%a %b %d}")
+            send_brief(connector, brief, label=f"Morning brief {current:%a %b %d}", after=after)
             return True
         return False
 

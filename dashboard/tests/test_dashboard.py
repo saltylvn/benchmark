@@ -663,6 +663,16 @@ class BriefTest(unittest.TestCase):
         self.assertEqual([r["result"] for r in slack.audit], ["sent", "sent"])
         self.assertIn("Good morning", json.loads(opener.requests[0].data)["text"])
 
+    def test_buttons_follow_only_a_brief_that_was_sent(self):
+        from dashboard.brief import send_brief
+
+        posted = []
+        opener = RecordingOpener(json.dumps({"ok": True, "channel": "C1", "ts": "7.0"}), json.dumps({"ok": False, "error": "x"}))
+        slack = SlackConnector(SlackConfig(bot_token="xoxb", channel="C1", send_enabled=True), opener=opener)
+        self.assertEqual(send_brief(slack, "Brief", after=posted.append)["result"], "sent")
+        self.assertEqual(send_brief(slack, "Brief", after=posted.append)["result"], "error")
+        self.assertEqual(posted, ["7.0"])
+
     def test_scheduler_skips_a_brief_that_was_due_before_startup(self):
         from datetime import datetime
 

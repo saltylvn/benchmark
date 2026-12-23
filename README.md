@@ -126,6 +126,7 @@ flowchart LR
 | Integration | How |
 | --- | --- |
 | **Slack** | Bot token (`auth.test` for status, cached 60 s; `chat.postMessage` to send) or an incoming webhook restricted to `hooks.slack.com`. Every send and preview goes to an audit log. Two locks: `SLACK_SEND_ENABLED=1` **and** a signed-in approver. Demo sessions can never post. |
+| **Approve from Slack** | The brief's most urgent items follow in its thread with Approve and Later buttons. Presses arrive at a signed `/slack/actions` endpoint, are matched to a teammate by Slack email, and use the website's approval path. Off unless `SLACK_SIGNING_SECRET` is set. See [docs/TEAM.md](docs/TEAM.md#approve-from-slack). |
 | **Sign in with Google / Slack** | OAuth authorization-code flow with a `state` check, userinfo for name and email, refusal of unverified emails, and an `ALLOWED_EMAILS` / `ALLOWED_EMAIL_DOMAINS` allowlist. |
 | **Automation API** | `/api/v1/morning`, `/api/v1/queue`, `POST /api/v1/brief/send` (idempotent per day), and `POST /api/v1/approvals` (a named, allowlisted approver required). Bearer token, constant-time compare, off unless configured. See [docs/AUTOMATION.md](docs/AUTOMATION.md). |
 | **Signed webhooks** | `approval.recorded`, `approval.undone` and `brief.sent`, sent as canonical JSON with an HMAC-SHA256 signature and timestamp (replay window), background delivery, retries with backoff on 5xx/429/network errors, and a delivery log. Demo clicks are never sent. |
@@ -157,7 +158,7 @@ flowchart LR
 | **Service** | Python 3.10+, Flask 3, Jinja, gunicorn, ruff |
 | **Front end** | Server-rendered HTML, plain JavaScript, design tokens for a paper-and-ink light mode and a navy dark mode, installable PWA |
 | **Infra** | Render (Blueprint), GitHub Actions (CI and a scheduled brief), n8n |
-| **Tests** | 309: 97 TypeScript (fixtures, property tests, the imported-jobs check, cross-language webhook signatures) and 212 Python (routes, the team workspace, spreadsheet import, Postgres, OAuth, Slack, automation API, webhooks, scheduler, security headers, deploy) |
+| **Tests** | 347: 97 TypeScript (fixtures, property tests, the imported-jobs check, cross-language webhook signatures) and 250 Python (routes, the team workspace, spreadsheet import, Postgres, OAuth, Slack and its buttons, automation API, webhooks, scheduler, security headers, deploy) |
 
 ## Design decisions
 
@@ -203,7 +204,7 @@ render.yaml        one-click deploy
 
 ## Roadmap
 
-- **Approve from Slack:** interactive buttons on the same approval path, plus Gmail and Outlook drafts and SMS for blockers via n8n (see [docs/AUTOMATION.md](docs/AUTOMATION.md#7-more-automation-worth-adding)).
+- **More places to act:** Gmail and Outlook drafts and SMS for blockers via n8n (see [docs/AUTOMATION.md](docs/AUTOMATION.md#7-more-automation-worth-adding)).
 - **Calendar:** a subscribable feed of the two-week look-ahead, then two-way Google Calendar.
 - **Real data in:** spreadsheet import is live ([docs/IMPORT.md](docs/IMPORT.md)); next, a Procore connector into the same `Portfolio` shape.
 - **Usage numbers** (approval rate, edits before approval) to replace estimates with measurements.

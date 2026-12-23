@@ -32,6 +32,19 @@ Benchmark does not send email. An approved email or invoice moves to **To send**
 - **Unsaved words are never dropped quietly.** Pressing another button while an edit or note is unsaved asks first. If two people edit one draft, the second keeps their words in the editor, with the first person's version shown above.
 - **Email still leaves from your own mailbox.** After approval, **Open in my mail app** fills in the message. Benchmark does not send it.
 
+## Approve from Slack
+
+The morning brief posts to Slack, and its six most urgent open items follow in that message's thread. Each shows the full draft with **Approve** and **Later** buttons. Setup is in [DEPLOY.md](DEPLOY.md#approve-from-slack).
+
+- **Same people, same rules.** Benchmark looks up the Slack account's email and applies the sign-in list and roles below. Members can press Later but not Approve. Guests from another company's workspace can do neither.
+- **You approve the words you read.** If the draft changed after it was posted, the press is refused and the message is redrawn with the new version.
+- **A message stays up to date when you press it.** An approval made on the website shows in Slack only when someone next presses that message. Nothing is approved or posted twice.
+- **Later can be undone.** The message keeps its Approve button.
+- **Undo is on the website.** An approved email or invoice can be undone there. The old Slack message still says approved, and the item can come back with fresh buttons in the next morning brief if it is among the six most urgent.
+- **An unclear answer from Slack holds the item.** The message says so and drops its buttons until someone checks the channel and settles it on the website.
+
+Everyone in the Slack channel can read these drafts, including invoice amounts, so use an internal channel.
+
 ## Set who can approve
 
 | Setting | Effect |
@@ -56,3 +69,4 @@ To run the database tests locally, set `TEST_DATABASE_URL` to an empty test data
 - Several companies in one deployment, or more than one server worker.
 - Sending email or changing calendars.
 - Email, phone or Slack notifications. Alerts show inside the app and on its browser tab.
+- Editing a draft inside Slack. Each message links to the item in Benchmark.
