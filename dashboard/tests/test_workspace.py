@@ -1,14 +1,19 @@
 import json
 import os
+import re
 import tempfile
+import threading
+import time
 import unittest
+import unittest.mock
+import urllib.error
 from pathlib import Path
 
 from dashboard.app import create_app
 from dashboard.slack import SlackConfig, SlackConnector
-from dashboard.store import JsonStore, PostgresStore
+from dashboard.store import JsonStore, PostgresStore, StoreError
 from dashboard.tests.test_dashboard import RecordingOpener
-from dashboard.workspace import KEEP_DAYS, Sandboxes, WorkError, Workspace, editable, is_mine, pick, role_of
+from dashboard.workspace import KEEP_ACTIVITY, KEEP_DAYS, MAX_SLACK, Sandboxes, WorkError, Workspace, editable, is_mine, pick, role_of
 
 DAY = "2026-03-12"
 ENV = {"DASHBOARD_SECRET": "x" * 32, "AUTOMATION_TOKEN": "t" * 40}
@@ -94,9 +99,11 @@ class RulesTest(unittest.TestCase):
         boxes = Sandboxes(limit=2)
         boxes.get("a").set("k", 1)
         self.assertIsNone(boxes.get("b").get("k"))
+        boxes.get("b").set("k", 2)
         self.assertEqual(boxes.get("a").get("k"), 1)
         boxes.get("c")  # drops b, the least recently used
         self.assertEqual(boxes.get("a").get("k"), 1)
+        self.assertIsNone(boxes.get("b").get("k"))
 
 
 class StoreTest(unittest.TestCase):
@@ -111,6 +118,32 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(WorkError):
             store.transact(boom)
         self.assertEqual(store.get("a"), 1)
+
+
+    def test_threads_do_not_lose_each_others_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = JsonStore(Path(tmp) / "state.json")
+            threads = [threading.Thread(target=lambda: [store.append("log", 1) for _ in range(20)]) for _ in range(4)]
+            [t.start() for t in threads]
+            [t.join() for t in threads]
+            self.assertEqual(len(JsonStore(store.path).get("log")), 80)
+
+    def test_a_damaged_file_is_set_aside_every_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            for bad in (b"[]", b"null", b"\xff\xfe", b'{"a": '):
+                path.write_bytes(bad)
+                with self.assertLogs("dashboard.store", "ERROR"):
+                    self.assertEqual(JsonStore(path).read(), {})
+            self.assertEqual(len(list(Path(tmp).glob("*.corrupt-*"))), 4)
+
+    def test_an_unreadable_file_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            path.write_text('{"a": 1}')
+            with unittest.mock.patch.object(Path, "read_text", side_effect=PermissionError), self.assertRaises(StoreError):
+                JsonStore(path)
+            self.assertEqual(JsonStore(path).get("a"), 1)
 
 
 class SharedWorkTest(unittest.TestCase):
@@ -242,6 +275,310 @@ class EditTest(unittest.TestCase):
         self.assertIsNone(self.team.approval())
 
 
+    def test_slack_drafts_stay_under_slacks_own_limit(self):
+        self.assertIn("under 2,800", text(do(self.maria, "D1", "edit", body="x" * (MAX_SLACK + 1), seen="0")))
+        self.assertEqual(self.team.saved(), {})
+
+    def test_an_edit_clash_keeps_what_was_typed(self):
+        do(self.renee, "D1", "edit", body="Renee's words", seen="0")
+        response = do(self.maria, "D1", "edit", body="Maria's <own> words", seen="0")
+        self.assertEqual(response.status_code, 409)
+        page = text(response)
+        self.assertIn("Renee&#39;s words", page)
+        self.assertIn("Maria&#39;s &lt;own&gt; words</textarea>", page)
+        self.assertIn("data-dirty", page)
+        do(self.maria, "D1", "edit", body="Maria's <own> words", seen="1")  # saving again is a choice now
+        self.assertEqual(self.team.saved()["edit"]["body"], "Maria's <own> words")
+
+    def test_refused_words_are_handed_back(self):
+        do(self.renee, "D1", "approve", seen="0")
+        page = text(do(self.maria, "D1", "edit", body="Took me ten minutes", seen="0"))
+        self.assertIn("was not saved", page)
+        self.assertIn("Took me ten minutes</textarea>", page)
+        self.assertIn("My long note</textarea>", text(do(self.maria, "D2", "note", text="My long note", stamp="old")))
+
+    def test_putting_back_from_an_old_page_says_so(self):
+        do(self.renee, "D1", "edit", body="One", seen="0")
+        do(self.renee, "D1", "edit", body="Two", seen="1")
+        page = text(do(self.maria, "D1", "restore", seen="1"))
+        self.assertIn("nothing was put back", page)
+        self.assertNotIn("data-dirty", page)
+
+    def test_a_page_showing_something_else_cannot_act(self):
+        page = text(self.maria.get("/work/items/D1"))
+        shown = re.search(r'name="stamp" value="(\w+)"', page)[1]
+        for act in ("approve", "later", "edit", "assign", "note"):
+            self.assertIn("The list was updated", text(do(self.maria, "D2", act, seen="0", stamp=shown, body="x", text="x", to="jordan")), act)
+        self.assertEqual((self.team.saved("D2"), self.team.approval("D2")), ({}, None))
+        self.assertIn("Approved", text(do(self.maria, "D1", "approve", seen="0", stamp=shown)))
+        # The overview page and the automation API send the same proof.
+        machine = {"Authorization": "Bearer " + ENV["AUTOMATION_TOKEN"]}
+        body = {"id": "D2", "act": "approve", "by": {"name": "M", "email": "maria@summit.example"}}
+        self.assertEqual(self.maria.post("/api/v1/approvals", json={**body, "stamp": shown}, headers=machine).status_code, 409)
+        self.assertIn(f'data-stamp="{shown}"', text(self.maria.get("/")))
+
+    def test_the_automation_queue_carries_the_edited_words(self):
+        do(self.renee, "D1", "edit", body="Reworded", seen="0")
+        machine = {"Authorization": "Bearer " + ENV["AUTOMATION_TOKEN"]}
+        item = next(i for i in self.maria.get("/api/v1/queue", headers=machine).get_json()["items"] if i["id"] == "D1")
+        self.assertEqual((item["body"], item["draftVersion"]), ("Reworded", 1))
+
+    def test_a_posted_message_cannot_be_undone(self):
+        do(self.maria, "D1", "approve", seen="0")
+        self.assertNotIn("/D1/undo", text(self.maria.get("/work/items/D1")))
+        self.assertIn("already in Slack", text(do(self.maria, "D1", "undo")))
+        self.assertEqual(self.team.approval()["act"], "approve")
+
+
+class UnclearSlackTest(unittest.TestCase):
+    """Slack took the message, or didn't: we never heard. It must not go out twice."""
+
+    def setUp(self):
+        self.posts = 0
+        self.fail = TimeoutError()
+
+        def opener(request):
+            if request.full_url.endswith("chat.postMessage"):
+                self.posts += 1
+                if self.fail:
+                    raise self.fail
+            return RecordingOpener(json.dumps({"ok": True, "channel": "C1", "ts": "1", "team": "S", "user": "b"}))(request)
+
+        self.team = Team(slack=SlackConnector(LIVE, opener=opener))
+        self.maria = self.team.person("Maria Alvarez")
+
+    def age_claim(self):
+        self.team.app.extensions["store"].put_in(["work", DAY, "D1", "sending", "at"], "2026-03-12T07:00:00+00:00")
+
+    def test_a_second_press_does_not_post_again(self):
+        self.assertIn("may already be posted", text(do(self.maria, "D1", "approve", seen="0")))
+        self.fail = None
+        self.assertIn("may already be posted", text(do(self.maria, "D1", "approve", seen="0")))
+        self.assertEqual(self.posts, 1)
+        self.assertIsNone(self.team.approval())
+        self.assertIn("This may already be in Slack", text(self.maria.get("/work/items/D1")))
+
+    def test_it_was_posted(self):
+        do(self.maria, "D1", "approve", seen="0")
+        self.assertIn("half a minute", text(do(self.maria, "D1", "posted")))
+        self.age_claim()
+        do(self.maria, "D1", "posted")
+        self.assertIn("confirmed by Maria", self.team.approval()["detail"])
+        self.assertNotIn("sending", self.team.saved())
+        self.assertEqual(self.posts, 1)
+
+    def test_nothing_else_can_clear_the_hold(self):
+        do(self.maria, "D1", "approve", seen="0")
+        for act in ("later", "edit"):
+            self.assertIn("may already be", text(do(self.maria, "D1", act, seen="0", body="new")), act)
+        self.assertIn("sending", self.team.saved())
+        self.assertNotIn("edit", self.team.saved())
+
+    def test_only_the_first_answer_counts(self):
+        do(self.maria, "D1", "approve", seen="0")
+        self.age_claim()
+        do(self.maria, "D1", "retry")
+        page = text(do(self.team.person("Renee Walsh"), "D1", "posted"))
+        self.assertIn("already settled", page)
+        self.assertNotIn("Recorded as posted", page)
+
+    def test_slacks_own_failure_codes_are_unclear_too(self):
+        self.team.slack.opener = RecordingOpener(*[json.dumps({"ok": False, "error": "internal_error"})] * 4)
+        self.assertIn("may already be posted", text(do(self.maria, "D1", "approve", seen="0")))
+
+    def test_the_morning_brief_can_be_settled(self):
+        self.maria.get("/")
+        with self.maria.session_transaction() as sess:
+            token = sess["csrf"]
+        self.maria.post("/api/approve", json={"id": "digest", "act": "approve"}, headers={"X-Form-Token": token})
+        self.assertIn("morning brief may already be in Slack", text(self.maria.get("/work")))
+        self.team.app.extensions["store"].put_in(["work", DAY, "digest", "sending", "at"], "2026-03-12T07:00:00+00:00")
+        do(self.maria, "digest", "posted")
+        self.assertEqual(self.team.approval("digest")["act"], "approve")
+        self.assertNotIn("may already be in Slack", text(self.maria.get("/work")))
+
+    def test_a_scheduled_brief_is_not_repeated_after_an_unclear_answer(self):
+        machine = {"Authorization": "Bearer " + ENV["AUTOMATION_TOKEN"]}
+        self.assertEqual(self.maria.post("/api/v1/brief/send", json={}, headers=machine).status_code, 502)
+        self.assertEqual(self.maria.post("/api/v1/brief/send", json={}, headers=machine).get_json()["result"], "already-sent")
+        self.assertEqual(self.posts, 1)
+
+    def test_it_was_not_posted(self):
+        do(self.maria, "D1", "approve", seen="0")
+        self.age_claim()
+        do(self.maria, "D1", "retry")
+        self.fail = None
+        do(self.maria, "D1", "approve", seen="0")
+        self.assertEqual((self.posts, self.team.approval()["act"]), (2, "approve"))
+
+    def test_saving_fails_after_the_post(self):
+        self.fail = None
+        with unittest.mock.patch.object(Workspace, "decide", side_effect=StoreError("x")), self.assertLogs(self.team.app.logger, "ERROR"):
+            self.assertEqual(do(self.maria, "D1", "approve", seen="0").status_code, 503)
+        do(self.maria, "D1", "approve", seen="0")
+        self.assertEqual(self.posts, 1)
+
+    def test_a_clear_refusal_can_be_retried_at_once(self):
+        self.fail = urllib.error.HTTPError("u", 429, "slow down", {}, None)
+        self.assertIn("did not accept", text(do(self.maria, "D1", "approve", seen="0")))
+        self.fail = None
+        do(self.maria, "D1", "approve", seen="0")
+        self.assertEqual(self.team.approval()["act"], "approve")
+
+
+class AlertTest(unittest.TestCase):
+    def setUp(self):
+        self.team = Team()
+        self.maria, self.renee = self.team.person("Maria Alvarez"), self.team.person("Renee Walsh")
+
+    def unread(self, client, path="/work/activity"):
+        found = re.search(r"<title>\((\d+)\)", text(client.get(path)))
+        return int(found[1]) if found else 0
+
+    def test_a_handoff_tells_the_person_and_carries_the_note(self):
+        do(self.maria, "D1", "assign", to="renee@summit.example", note="Call <Luis> first")
+        self.assertEqual((self.unread(self.renee), self.unread(self.maria)), (1, 0))
+        self.assertIn("From Maria Alvarez", text(self.renee.get("/work")))
+        page = text(self.renee.get("/work/items/D1"))
+        self.assertIn("gave this to you", page)
+        self.assertIn("Call &lt;Luis&gt; first", page)
+        self.assertEqual(self.unread(self.renee), 0)  # opening the item reads it
+        self.assertEqual(text(self.renee.get("/work/items/D1")).count("gave this to you"), 0)
+
+    def test_a_background_refresh_reads_nothing(self):
+        do(self.maria, "D1", "assign", to="renee@summit.example", note="CALL FIRST")
+        do(self.maria, "D1", "note", text="and bring the file")
+        self.renee.get("/work/items/D1", headers={"X-Live-Refresh": "1"})
+        self.assertEqual(self.unread(self.renee), 2)
+        self.assertIn("From Maria Alvarez", text(self.renee.get("/work")))  # the handoff outranks the later note
+        banner = text(self.renee.get("/work/items/D1")).split('class="ws-sheet')[0]
+        self.assertIn("CALL FIRST", banner)
+        self.assertIn("bring the file", banner)
+
+    def test_the_giver_hears_back(self):
+        do(self.maria, "D1", "assign", to="renee@summit.example")
+        do(self.renee, "D1", "approve", seen="0")
+        self.assertEqual(self.unread(self.maria), 1)
+        self.assertIn("approved this", text(self.maria.get("/work/activity")))
+
+    def test_work_given_to_a_project_manager_reaches_who_covers_them(self):
+        do(self.renee, "D1", "note", text="for the owner")  # D1 starts with a PM, not a signed-in person
+        owner = next(i["owner"] for i in json.loads((Path(__file__).parents[1] / "data/snapshot.json").read_text())["portfolio"]["sweep"]["drafts"] if i["id"] == "D1")
+        with self.maria.session_transaction() as sess:
+            token = sess["csrf"]
+        self.maria.post("/work/people/covers", data={"csrf": token, "pm": owner})
+        self.assertEqual(self.unread(self.maria), 1)
+
+    def test_mark_all_read(self):
+        for item in ("D1", "D2"):
+            do(self.maria, item, "assign", to="renee@summit.example")
+        with self.renee.session_transaction() as sess:
+            token = sess["csrf"]
+        self.renee.post("/work/activity/read", data={"csrf": token})
+        self.assertEqual(self.unread(self.renee), 0)
+        do(self.maria, "D3", "assign", to="renee@summit.example")
+        self.assertEqual(self.unread(self.renee), 1)
+
+    def test_a_note_to_the_current_holder_is_kept(self):
+        do(self.maria, "D1", "assign", to="renee@summit.example")
+        do(self.maria, "D1", "assign", to="renee@summit.example", note="one more thing")
+        self.assertEqual(self.team.saved()["log"][-1]["text"], "one more thing")
+        self.assertIn("already has this", text(do(self.maria, "D1", "assign", to="renee@summit.example")))
+
+    def test_the_activity_list_is_bounded(self):
+        workspace = Workspace(JsonStore(None), DAY, "pat")
+        for _ in range(KEEP_ACTIVITY + 5):
+            workspace.record(ITEM, "Pat", "note", "x")
+        self.assertEqual(len(workspace.activity()), KEEP_ACTIVITY)
+
+
+class ToSendTest(unittest.TestCase):
+    def setUp(self):
+        self.team = Team()
+        self.maria = self.team.person("Maria Alvarez")
+        queue = json.loads((Path(__file__).parents[1] / "data/snapshot.json").read_text())["portfolio"]["sweep"]["drafts"]
+        self.email = next(d["id"] for d in queue if d["kind"] == "email")
+
+    def test_an_approved_email_waits_until_someone_says_it_went_out(self):
+        self.assertIn("still has to be sent", text(do(self.maria, self.email, "approve", seen="0")))
+        self.assertIn(f"/work/items/{self.email}", text(self.maria.get("/work?view=all&state=ready")))
+        do(self.maria, self.email, "sent")
+        self.assertNotIn(f"/work/items/{self.email}", text(self.maria.get("/work?view=all&state=ready")))
+        self.assertIn("Marked sent by Maria", text(self.maria.get(f"/work/items/{self.email}")))
+
+    def test_undo_steps_back_one_at_a_time(self):
+        do(self.maria, self.email, "approve", seen="0")
+        do(self.maria, self.email, "sent")
+        self.assertIn("changed since", text(do(self.maria, self.email, "undo")))  # an old page can't skip a step
+        do(self.maria, self.email, "unsent")
+        self.assertIn("already back", text(do(self.maria, self.email, "unsent")))
+        self.assertNotIn("sent", self.team.saved(self.email))
+        self.assertIsNotNone(self.team.approval(self.email))
+        do(self.maria, self.email, "undo")
+        self.assertIsNone(self.team.approval(self.email))
+
+    def test_only_an_approved_email_can_be_marked_sent(self):
+        self.assertIn("Only an approved", text(do(self.maria, self.email, "sent")))
+        self.assertIn("Only an approved", text(do(self.maria, "D1", "sent")))
+
+    def test_an_approval_that_posted_nothing_says_so_and_can_be_undone(self):
+        page = text(do(self.maria, "D1", "approve", seen="0"))
+        self.assertIn("Nothing was posted", page)
+        self.assertIn("See it or undo", page)
+        do(self.maria, "D1", "undo")
+        self.assertIsNone(self.team.approval())
+
+    def test_a_demo_visitor_can_undo_too(self):
+        demo = self.team.demo()
+        do(demo, self.email, "approve", seen="0")
+        do(demo, self.email, "undo")
+        self.assertIn(f"/{self.email}/approve", text(demo.get(f"/work/items/{self.email}")))
+
+
+class FindingWorkTest(unittest.TestCase):
+    def setUp(self):
+        self.team = Team()
+        self.maria = self.team.person("Maria Alvarez")
+
+    def test_search_reads_drafts_and_notes_and_points_to_the_right_list(self):
+        do(self.maria, "D1", "note", text="ask about zebrawood")
+        do(self.maria, "D1", "approve", seen="0")
+        page = text(self.maria.get("/work?q=zebrawood"))
+        self.assertIn("1 in the whole team's Done list", page)
+
+    def test_a_job_page_tells_what_happened(self):
+        page = text(self.maria.get("/work/items/D1"))
+        job = re.search(r"/work/jobs/(J-\d+)", page)[1]
+        do(self.maria, "D1", "note", text="left a voicemail")
+        do(self.maria, "D1", "approve", seen="0")
+        page = text(self.maria.get(f"/work/jobs/{job}"))
+        self.assertIn("left a voicemail", page)
+        self.assertIn("Approved by Maria Alvarez", page)
+
+    def test_a_project_manager_is_offered_their_own_jobs(self):
+        self.assertIn("Are you the Maria Alvarez", text(self.maria.get("/work")))
+        with self.maria.session_transaction() as sess:
+            token = sess["csrf"]
+        response = self.maria.post("/work/people/covers", data={"csrf": token, "pm": "", "back": "work"})
+        self.assertEqual(response.headers["Location"], "/work")
+        self.assertNotIn("Are you the", text(self.maria.get("/work")))  # "No" is remembered
+
+
+class BadInputTest(unittest.TestCase):
+    def test_odd_requests_are_refused_not_errors(self):
+        team = Team()
+        maria = team.person("Maria Alvarez")
+        machine = {"Authorization": "Bearer " + ENV["AUTOMATION_TOKEN"]}
+        self.assertEqual(maria.post("/api/v1/approvals", json=["x"], headers=machine).status_code, 400)
+        self.assertEqual(maria.post("/api/v1/approvals", json={"by": "Maria"}, headers=machine).status_code, 400)
+        self.assertEqual(maria.get("/api/v1/queue", headers={"Authorization": "Bearer t\u00e9"}).status_code, 401)
+        self.assertEqual(maria.post("/api/approve", json={}, headers={"X-Form-Token": "\u00e9"}).status_code, 400)
+        self.assertEqual(maria.post("/logout", data={"csrf": "\u00e9"}).status_code, 302)
+        self.assertEqual(maria.get("/work").status_code, 200)
+        do(maria, "D1", "note", text="a\x00b")
+        self.assertEqual(team.saved()["log"][0]["text"], "ab")
+
+
 class RoleTest(unittest.TestCase):
     def setUp(self):
         self.team = Team(env={"ADMIN_EMAILS": "maria@summit.example", "ALLOWED_EMAIL_DOMAINS": "summit.example"})
@@ -272,6 +609,22 @@ class RoleTest(unittest.TestCase):
         self.assertIn("ADMIN_EMAILS", text(self.set_role(self.maria, "renee@summit.example", "admin")))
         self.assertIn("ADMIN_EMAILS", text(self.set_role(self.maria, "maria@summit.example", "member")))
 
+    def test_a_member_sees_who_can_approve(self):
+        page = text(self.renee.get("/work/items/D1"))
+        self.assertRegex(page, r"Maria Alvarez \(can approve\)")
+        self.assertIn("Needs an approver", text(self.renee.get("/")))
+        self.assertNotIn('data-act="approve"', text(self.renee.get("/")))
+
+    def test_a_member_cannot_undo_an_approval(self):
+        do(self.maria, "D1", "approve", seen="0")
+        self.assertIn("Only someone who can approve", text(do(self.renee, "D1", "undo")))
+        self.assertIsNotNone(self.team.approval())
+
+    def test_people_off_the_sign_in_list_get_no_work(self):
+        self.team.app.extensions["store"].put_in(["members", "ex@gmail.com"], {"name": "Ex Teammate"})
+        self.assertNotIn("Ex Teammate", text(self.maria.get("/work/people")))
+        self.assertIn("Pick someone", text(do(self.maria, "D1", "assign", to="ex@gmail.com")))
+
     def test_leaving_the_sign_in_list_ends_the_session(self):
         outsider = self.team.app.test_client()
         with outsider.session_transaction() as sess:
@@ -294,7 +647,9 @@ class DemoTest(unittest.TestCase):
         self.assertNotIn("Tilewright", text(one.get("/work?view=all&state=later")))
         self.assertNotIn("only mine", text(two.get("/work/items/D1")))
         store = team.app.extensions["store"]
-        self.assertEqual((store.get("work"), store.get("approvals"), store.get("members")), (None, None, None))
+        self.assertEqual((store.get("work"), store.get("approvals"), store.get("members"), store.get("slackLog")), (None,) * 4)
+        self.assertEqual(two.get("/api/slack/audit").get_json(), [])
+        self.assertIn("Demo edit", text(one.get("/api/slack/audit")))
         self.assertNotIn("Demo viewer", text(team.person("Maria Alvarez").get("/work/activity")))
 
     def test_demo_people_page_lists_no_real_teammates(self):
@@ -319,8 +674,6 @@ class PostgresTest(unittest.TestCase):
         self.assertEqual(again.approval("D2")["by"], "Maria Alvarez")
 
     def test_writers_do_not_lose_each_others_changes(self):
-        import threading
-
         stores = [PostgresStore(self.url) for _ in range(4)]
 
         def work(store):
@@ -331,6 +684,26 @@ class PostgresTest(unittest.TestCase):
         [t.start() for t in threads]
         [t.join() for t in threads]
         self.assertEqual(len(stores[0].get("log")), 100)
+
+    def test_a_stuck_lock_fails_fast_and_reads_go_on(self):
+        store, other = PostgresStore(self.url), PostgresStore(self.url)
+        other._conn.execute("SELECT data FROM benchmark_state FOR UPDATE")
+        started = time.monotonic()
+        with self.assertRaises(StoreError):
+            store.set("a", 1)
+        self.assertLess(time.monotonic() - started, 8)
+        other._conn.rollback()
+        store.set("a", 1)
+        self.assertEqual(other.get("a"), 1)
+
+    def test_two_servers_post_an_approval_once(self):
+        opener = RecordingOpener(*[json.dumps({"ok": True, "channel": "C1", "ts": "1", "team": "S", "user": "b"})] * 8)
+        teams = [Team(env={"DATABASE_URL": self.url}, slack=SlackConnector(LIVE, opener=opener)) for _ in range(2)]
+        people = [t.person(n) for t, n in zip(teams, ("Maria Alvarez", "Renee Walsh"), strict=True)]
+        threads = [threading.Thread(target=do, args=(p, "D1", "approve", False), kwargs={"seen": "0"}) for p in people]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(sum(r.full_url.endswith("chat.postMessage") for r in opener.requests), 1)
 
     def test_reconnects_after_the_database_drops_the_connection(self):
         store, other = PostgresStore(self.url), PostgresStore(self.url)

@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .insights import HERE, SnapshotError
 from .store import JsonStore
-from .workspace import KEEP_ACTIVITY, LIVE_DAY, now_iso
+from .workspace import KEEP_ACTIVITY, LIVE_DAY, now_iso, waits_to_send
 
 SCRIPT = HERE / "sweep.mjs"
 DEFAULT_ZONE = "America/Denver"
@@ -127,14 +127,15 @@ def _log(data: dict[str, Any], who: str, act: str, title: str) -> None:
 
 
 def _forget_old(data: dict[str, Any], today: str) -> None:
-    """Drop teamwork nobody has touched for two months. Approved amounts stay, so nothing is billed twice."""
+    """Drop teamwork nobody has touched for two months. Approved amounts and unsent emails stay."""
     cutoff = (date.fromisoformat(today) - timedelta(days=KEEP_QUIET_DAYS)).isoformat()
     work = data.get("work", {}).get(LIVE_DAY, {})
-    for item_id in [k for k, w in work.items() if (w.get("log") or [{"at": ""}])[-1]["at"][:10] < cutoff]:
-        del work[item_id]
     approvals = data.get("approvals", {}).get(LIVE_DAY, {})
-    for item_id in [k for k, a in approvals.items() if not a.get("lasts") and a.get("on", "") < cutoff]:
+    for item_id in [k for k, a in approvals.items() if not a.get("lasts") and not waits_to_send(a, work.get(k, {})) and a.get("on", "") < cutoff]:
         del approvals[item_id]
+    # What a kept approval says about being sent stays with it, and so does an unanswered "is this in Slack?".
+    for item_id in [k for k, w in work.items() if k not in approvals and not w.get("sending") and (w.get("log") or [{"at": ""}])[-1]["at"][:10] < cutoff]:
+        del work[item_id]
 
 
 def save_import(store: JsonStore, portfolio: dict[str, Any], *, file: str, by: str, zone: str, notes: list[str], summary: str, today: str) -> None:

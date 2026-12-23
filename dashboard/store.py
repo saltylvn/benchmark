@@ -10,9 +10,11 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import os
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -22,6 +24,7 @@ from .insights import HERE
 
 DEFAULT_STATE_DIR = HERE / "var"
 T = TypeVar("T")
+log = logging.getLogger(__name__)
 
 
 class StoreError(RuntimeError):
@@ -39,11 +42,18 @@ class JsonStore:
         if not self.path or not self.path.is_file():
             return {}
         try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            # A damaged file should not take the dashboard down; start clean and keep the bad copy.
-            self.path.rename(self.path.with_suffix(".corrupt.json"))
-            return {}
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except OSError as error:
+            raise StoreError(f"Can't read the state file: {type(error).__name__}") from error
+        except ValueError:
+            pass  # not JSON, or not text
+        # A damaged file should not take the dashboard down; start clean and keep every bad copy.
+        aside = self.path.with_suffix(f".corrupt-{time.time_ns()}.json")
+        self.path.rename(aside)
+        log.error("The state file was damaged, so approvals and notes start empty. The old file is kept as %s", aside.name)
+        return {}
 
     def _write(self, data: dict[str, Any]) -> None:
         if not self.path:
@@ -172,6 +182,12 @@ class PostgresStore(JsonStore):
             self._conn.execute("INSERT INTO benchmark_state VALUES (1, '{}') ON CONFLICT (id) DO NOTHING")
             self._conn.execute("CREATE TABLE IF NOT EXISTS benchmark_imports (name text PRIMARY KEY, data jsonb NOT NULL)")
 
+    def _fetch(self, sql: str) -> dict[str, Any]:
+        # Fail within seconds instead of holding every request behind one stuck lock.
+        self._conn.execute("SET LOCAL lock_timeout = '5s'")
+        self._conn.execute("SET LOCAL statement_timeout = '10s'")
+        return self._conn.execute(sql).fetchone()[0]
+
     @contextmanager
     def _row(self, lock: bool) -> Iterator[dict[str, Any]]:
         sql = "SELECT data FROM benchmark_state WHERE id = 1" + (" FOR UPDATE" if lock else "")
@@ -179,13 +195,15 @@ class PostgresStore(JsonStore):
             try:
                 if self._conn is None or self._conn.closed:
                     self._connect()
-                data = self._conn.execute(sql).fetchone()[0]
+                data = self._fetch(sql)
+            except (self._pg.errors.LockNotAvailable, self._pg.errors.QueryCanceled):
+                raise
             except self._pg.OperationalError:
                 # Free databases drop idle connections. Nothing has been written yet, so one fresh try is safe.
                 if self._conn is not None:
                     self._conn.close()
                 self._connect()
-                data = self._conn.execute(sql).fetchone()[0]
+                data = self._fetch(sql)
             yield data
             self._conn.commit()
         except BaseException as error:

@@ -28,6 +28,7 @@ If anything can't be read, nothing is imported, and the page lists each problem 
 | --- | --- |
 | Handoffs, notes and edited drafts | Until the item itself changes |
 | An approval | 7 days. If the spreadsheet still shows the problem after that, it comes back |
+| An approved email | It stays under **To send** until someone marks it sent. The 7 days start then |
 | An approved invoice or draw request | For good, so the same amount is never asked for twice |
 | Moved to later | Until the next morning |
 

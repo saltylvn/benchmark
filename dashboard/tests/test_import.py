@@ -199,8 +199,28 @@ class ApprovalsCarryOverTest(unittest.TestCase):
             "old": {"act": "approve", "on": "2027-02-03"},
             "invoice": {"act": "approve", "on": "2026-10-01", "lasts": True},
         }
-        self.assertEqual(set(current_approvals(records, TODAY)), {"recent", "invoice"})
-        self.assertEqual(set(current_approvals(records, "2027-02-09")), {"later", "digest", "recent", "old", "invoice"})
+        self.assertEqual(set(current_approvals(records, {}, TODAY)), {"recent", "invoice"})
+        self.assertEqual(set(current_approvals(records, {}, "2027-02-09")), {"later", "digest", "recent", "old", "invoice"})
+
+    def test_an_approved_email_waits_until_it_is_sent_then_lasts_a_week(self):
+        records = {"email": {"act": "approve", "on": "2026-12-01", "toSend": True}}
+        for work, stands in (
+            ({}, True),
+            ({"email": {"sent": {"on": "2027-02-04"}}}, True),
+            ({"email": {"sent": {"on": "2027-02-03"}}}, False),
+        ):
+            self.assertEqual(bool(current_approvals(records, work, TODAY)), stands, work)
+
+    def test_cleaning_up_keeps_what_is_unfinished(self):
+        old, gone = [{"at": "2026-10-01T09:00:00+00:00"}], {"act": "approve", "on": "2026-10-01"}
+        sent = {"log": old, "sent": {"on": "2026-10-01"}}
+        data = {
+            "work": {"live": {"unsent": {"log": old}, "sent": sent, "paid": sent, "unsure": {"log": old, "sending": {"by": "Pat"}}, "quiet": {"log": old}}},
+            "approvals": {"live": {"unsent": {**gone, "toSend": True}, "sent": {**gone, "toSend": True}, "paid": {**gone, "toSend": True, "lasts": True}}},
+        }
+        company._forget_old(data, TODAY)
+        self.assertEqual(set(data["approvals"]["live"]), {"unsent", "paid"})
+        self.assertEqual(set(data["work"]["live"]), {"unsent", "paid", "unsure"})
 
 
 class Site:
@@ -329,6 +349,7 @@ class ImportPageTest(unittest.TestCase):
 
     def test_approved_money_never_comes_back_but_other_items_do(self):
         upload(self.pat, jobs_file())
+        update = self.item("Client update")["id"]
         for kind in ("Invoice", "Client update"):
             post(self.pat, f"/work/items/{self.item(kind)['id']}/approve", seen="0")
         later = self.item("Insurance")["id"]
@@ -340,9 +361,56 @@ class ImportPageTest(unittest.TestCase):
         self.assertIn("Insurance", kinds)
         self.assertNotIn("Client update", kinds)
         self.site.clock += timedelta(days=8)
+        self.assertNotIn("Client update", [i["kindLabel"] for i in self.site.queue()["items"]])  # approved, but nobody has sent it
+        update = f"/work/items/{update}"
+        post(self.pat, f"{update}/sent")
+        self.assertNotIn("Client update", [i["kindLabel"] for i in self.site.queue()["items"]])
+        self.site.clock += timedelta(days=8)
         kinds = [i["kindLabel"] for i in self.site.queue()["items"]]
         self.assertIn("Client update", kinds)
+        self.assertNotIn("Marked sent by", html(self.pat.get(update)))
+        post(self.pat, f"{update}/approve", seen="0")
+        self.assertIn("Mark as sent", html(self.pat.get(update)))  # last time's "sent" doesn't count for this one
         self.assertNotIn("Invoice", kinds)
+
+    def test_undo_on_imported_jobs(self):
+        upload(self.pat, jobs_file())
+        invoice = self.item("Invoice")["id"]
+        post(self.pat, f"/work/items/{invoice}/approve", seen="0")
+        self.assertTrue(self.site.store.get("approvals")["live"][invoice]["lasts"])
+        post(self.pat, f"/work/items/{invoice}/undo")
+        self.assertIn(invoice, [i["id"] for i in self.site.queue()["items"]])
+        self.assertNotIn("Already approved", self.item("Invoice")["why"])
+
+    def test_an_unclear_slack_post_waits_for_a_person_and_yesterdays_brief_is_not_todays(self):
+        upload(self.pat, jobs_file())
+        nudge = self.item("Insurance")["id"]
+
+        def silence(request):
+            raise TimeoutError
+
+        answer, self.site.slack.opener = self.site.slack.opener, silence
+        post(self.pat, f"/work/items/{nudge}/approve", seen="0")
+        token = self.token()
+        self.pat.post("/api/approve", json={"id": "digest", "act": "approve"}, headers={"X-Form-Token": token})
+        self.site.slack.opener = answer
+        self.assertEqual(self.site.store.get("work")["live"]["digest"]["sending"]["on"], "2027-02-10")
+        self.site.clock += timedelta(days=9)
+        upload(self.pat, jobs_file())
+        self.assertIn("This may already be in Slack", html(self.pat.get(f"/work/items/{nudge}")))
+
+        def age(data):
+            for item in (nudge, "digest"):
+                data["work"]["live"][item]["sending"]["at"] = "2026-01-01T00:00:00+00:00"
+
+        self.site.store.transact(age)
+        post(self.pat, "/work/items/digest/posted")
+        sent = self.pat.post("/api/approve", json={"id": "digest", "act": "approve"}, headers={"X-Form-Token": token}).get_json()
+        self.assertEqual((sent["detail"], sent["on"]), ("Posted to Slack", "2027-02-19"))
+
+    def token(self):
+        with self.pat.session_transaction() as sess:
+            return sess["csrf"]
 
     def test_a_changed_amount_is_a_new_decision_that_names_the_old_one(self):
         upload(self.pat, jobs_file())

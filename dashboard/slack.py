@@ -13,6 +13,7 @@ the exact payload Slack would receive. The agents never call this module.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import time
@@ -20,11 +21,13 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from socket import gaierror
 from typing import Any
 from collections.abc import Callable
 
 API = "https://slack.com/api"
 TIMEOUT_SECONDS = 8
+KEEP_AUDIT = 200
 
 Opener = Callable[[urllib.request.Request], Any]
 
@@ -85,6 +88,7 @@ class SlackConnector:
 
     def _log(self, record: dict[str, Any]) -> None:
         self.audit.append(record)
+        del self.audit[:-KEEP_AUDIT]
         if self.on_record:
             self.on_record(record)
 
@@ -145,7 +149,7 @@ class SlackConnector:
 
     def preview(self, text: str, *, context: str, approved_by: str) -> dict[str, Any]:
         """What would be sent, without touching Slack or the team's log. Used for demo visitors, whose drafts are private."""
-        record = {
+        return {
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "context": context,
             "approvedBy": approved_by,
@@ -154,7 +158,6 @@ class SlackConnector:
             "result": "dry-run",
             "detail": "Demo preview. Sign in with a company account to send.",
         }
-        return record
 
     def send(self, text: str, *, context: str, approved_by: str) -> dict[str, Any]:
         payload = self.build_payload(text, context, approved_by)
@@ -180,7 +183,7 @@ class SlackConnector:
                 self._webhook(payload)
                 record.update(result="sent", detail="Posted through the incoming webhook.")
         except SlackError as error:
-            record.update(result="error", detail=str(error))
+            record.update(result="error", detail=str(error), unsure=error.unsure)
         self._log(record)
         return record
 
@@ -199,7 +202,8 @@ class SlackConnector:
         data = self._open_json(request)
         if not data.get("ok"):
             code = str(data.get("error", "unknown_error"))
-            raise SlackError(f"Slack {method} failed: {code}", code=code)
+            # Slack says a message may still have gone out after these two.
+            raise SlackError(f"Slack {method} failed: {code}", code=code, unsure=code in ("internal_error", "fatal_error"))
         return data
 
     def _webhook(self, payload: dict[str, Any]) -> None:
@@ -214,8 +218,8 @@ class SlackConnector:
         try:
             with self.opener(request) as response:
                 body = response.read().decode()
-        except (urllib.error.URLError, TimeoutError) as error:
-            raise SlackError(f"Webhook request failed: {error}") from error
+        except (OSError, http.client.HTTPException) as error:
+            raise SlackError(f"Webhook request failed: {error}", unsure=may_have_arrived(error)) from error
         if body.strip() != "ok":
             raise SlackError(f"Webhook returned: {body[:120]}")
 
@@ -223,11 +227,21 @@ class SlackConnector:
         try:
             with self.opener(request) as response:
                 return json.loads(response.read().decode())
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
-            raise SlackError(f"Could not reach Slack: {error}") from error
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            raise SlackError(f"Could not reach Slack: {error}", unsure=may_have_arrived(error)) from error
+
+
+def may_have_arrived(error: Exception) -> bool:
+    """False only when Slack certainly did not take the message: it refused, or we never connected."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code >= 500
+    reason = getattr(error, "reason", error)
+    return not isinstance(reason, (gaierror, ConnectionRefusedError))
 
 
 class SlackError(RuntimeError):
-    def __init__(self, message: str, code: str | None = None) -> None:
+    def __init__(self, message: str, code: str | None = None, unsure: bool = False) -> None:
         super().__init__(message)
         self.code = code
+        #: The message may have been posted even though we got no clear answer.
+        self.unsure = unsure

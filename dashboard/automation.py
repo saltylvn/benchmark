@@ -8,7 +8,7 @@ PM tapping a button in n8n or Slack). Nothing approves itself.
     WEBHOOK_URLS       comma-separated https endpoints that receive events.
     WEBHOOK_SECRET     shared secret for the X-Benchmark-Signature HMAC.
 
-Events: ``approval.recorded`` and ``brief.sent``. Each delivery is signed:
+Events: ``approval.recorded``, ``approval.undone`` and ``brief.sent``. Each delivery is signed:
 
     X-Benchmark-Timestamp: <unix seconds>
     X-Benchmark-Signature: sha256=<hex HMAC-SHA256(secret, f"{timestamp}.{body}")>
@@ -57,7 +57,7 @@ def token_ok(env: dict[str, str], header: str | None) -> bool:
     token = env.get("AUTOMATION_TOKEN", "")
     if len(token) < MIN_TOKEN or not header or not header.startswith("Bearer "):
         return False
-    return secrets.compare_digest(header[len("Bearer "):].strip(), token)
+    return secrets.compare_digest(header[len("Bearer "):].strip().encode(), token.encode())
 
 
 # ---------------------------------------------------------------------------

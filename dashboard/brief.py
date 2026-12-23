@@ -152,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
 
     store = open_store(dict(os.environ), os.environ.get("DASHBOARD_STATE_DIR") or DEFAULT_STATE_DIR)
     snap = team_snapshot(load_snapshot(DEFAULT_SNAPSHOT), store, datetime.now)
-    done = current_approvals(store.get("approvals", {}).get(work_day(snap), {}), snap["portfolio"]["sweep"]["today"]) if snap.get("imported") else {}
+    done = current_approvals(store.get("approvals", {}).get(work_day(snap), {}), store.get("work", {}).get(work_day(snap), {}), snap["portfolio"]["sweep"]["today"]) if snap.get("imported") else {}
     text = build_brief(snap, load_json(DEFAULT_ASSUMPTIONS), args.person, done)
     print(text)
     if args.send:
