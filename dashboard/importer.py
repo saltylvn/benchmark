@@ -13,16 +13,26 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import math
+import os
 import re
+import subprocess
+import sys
+import threading
 import zipfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any
 
 MAX_BYTES = 2 * 1024 * 1024
-MAX_UNZIPPED = 40 * 1024 * 1024  # a small .xlsx can unpack to gigabytes
+MAX_UNZIPPED = 30 * 1024 * 1024  # a small .xlsx can unpack to gigabytes
+MAX_STRINGS = 8 * 1024 * 1024
+MAX_PART = 2 * 1024 * 1024  # styles, workbook and other parts that are loaded whole
+MAX_SHEETS = 40
+TOO_BIG = "The file is larger than 2 MB. Remove pictures and old sheets, then try again."
 MAX_ROWS = 3000
 MAX_COLUMNS = 60
 MAX_JOBS = 300
@@ -94,7 +104,7 @@ SHEETS = (
         C("planned", "Planned", "date", True, ("planned date", "due", "due date", "date", "target", "finish")),
         C("done", "Done", "past", also=("done date", "completed", "date completed", "actual", "finished"), note="The date it was finished. Leave blank until then."),
         C("billPct", "Bill %", "percent", also=("bill percent", "billing %", "draw %", "percent", "%"), note="Share of the contract billed when it is done."),
-        C("invoiced", "Billed", "yes", also=("invoiced", "billed?", "invoiced?", "drawn", "paid"), note="Yes or No. Blank means No, so a finished milestone gets an invoice draft."),
+        C("invoiced", "Billed", "yes", also=("invoiced", "billed?", "invoiced?", "drawn"), note="Yes or No. Blank means No, so a finished milestone gets an invoice draft."),
     ), ("schedule", "phases", "milestone")),
     Sheet("people", "People", "Project managers and the owner. Anyone who runs a job is added for you.", (
         C("name", "Name", required=True, also=("person", "full name")),
@@ -139,6 +149,14 @@ SHEETS = (
 )
 README = "Read me"
 
+
+def words(value: Any) -> str:
+    """'Job #' and 'job_#' and ' JOB  # ' are one heading."""
+    return " ".join(re.sub(r"[_\-.:*()]+", " ", str(value)).lower().split())
+
+
+SHEET_NAMES = {words(n): s for s in SHEETS for n in (*s.also, s.title)}
+
 STAGE_NAMES = {"lead": "Lead", "quote": "Quote", "scheduled": "Scheduled", "in-progress": "In progress", "closeout": "Closeout"}
 STAGES = {
     "lead": "lead", "new": "lead", "prospect": "lead", "inquiry": "lead",
@@ -152,11 +170,6 @@ OVER = {"done", "complete", "completed", "closed", "finished", "lost", "cancelle
 ROLES = {"project manager": "Project manager", "pm": "Project manager", "superintendent": "Superintendent", "super": "Superintendent", "owner": "Owner"}
 YES = {"yes", "y", "true", "x", "✓", "✔", "1", "done"}
 NO = {"no", "n", "false", "0", "-", "–"}
-
-
-def words(value: Any) -> str:
-    """'Job #' and 'job_#' and ' JOB  # ' are one heading."""
-    return " ".join(re.sub(r"[_\-.:*()]+", " ", str(value)).lower().split())
 
 
 # ---------------------------------------------------------------------------
@@ -311,7 +324,7 @@ def _take(source: Iterable[Iterable[Any]]) -> list[tuple[Any, ...]]:
 def _open(data: bytes) -> dict[str, list[tuple[Any, ...]]]:
     """Every sheet's cells, by sheet name."""
     if len(data) > MAX_BYTES:
-        raise ImportProblems([f"The file is larger than {MAX_BYTES // 1024 // 1024} MB. Remove pictures and old sheets, then try again."])
+        raise ImportProblems([TOO_BIG])
     if data[:4] == b"PK\x03\x04":
         return _open_excel(data)
     if data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
@@ -340,12 +353,18 @@ def _open_excel(data: bytes) -> dict[str, list[tuple[Any, ...]]]:
 
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            if sum(i.file_size for i in z.infolist()) > MAX_UNZIPPED:
+            parts = z.infolist()
+            loaded = [i for i in parts if i.filename.lower().endswith((".xml", ".rels")) and "/worksheets/sheet" not in i.filename.lower()]
+            if sum(i.file_size for i in parts) > MAX_UNZIPPED or any(i.file_size > (MAX_STRINGS if "sharedstrings" in i.filename.lower() else MAX_PART) for i in loaded):
                 raise ImportProblems(["The workbook is too large once opened. Copy just the job lists into a new workbook."])
         book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True, keep_links=False)
-        out = {}
-        for sheet in book.worksheets:
-            if sheet.sheet_state != "visible":
+        if len(book.worksheets) > MAX_SHEETS:
+            raise ImportProblems([f"The workbook has more than {MAX_SHEETS} sheets. Copy just the job lists into a new workbook."])
+        shown = [sheet for sheet in book.worksheets if sheet.sheet_state == "visible"]
+        out: dict[str, list[tuple[Any, ...]]] = {}
+        for sheet in shown:
+            if words(sheet.title) not in SHEET_NAMES and len(shown) > 1:
+                out[sheet.title] = []  # reported as not used, never read
                 continue
             sheet.reset_dimensions()  # some programs record the wrong size
             out[sheet.title] = _take(sheet.iter_rows(max_col=MAX_COLUMNS, values_only=True))
@@ -458,14 +477,13 @@ def read_workbook(data: bytes, company: str, today: str) -> tuple[dict[str, Any]
     """The portfolio in ``data``, without its date, and notes on what was assumed. Raises ImportProblems."""
     cells = _open(data)
     out = Reading()
-    names = {words(n): s for s in SHEETS for n in (*s.also, s.title)}
     found: dict[str, list[tuple[Any, ...]]] = {}
     unused = []
     for title, rows in cells.items():
-        sheet = names.get(words(title))
+        sheet = SHEET_NAMES.get(words(title))
         if sheet and sheet.key not in found:
             found[sheet.key] = rows
-        elif words(title) != words(README) and any(not _blank(c) for row in rows for c in row):
+        elif words(title) != words(README):
             unused.append(title)
     if "jobs" not in found:
         if len(unused) == 1 and not found:
@@ -577,6 +595,8 @@ def _portfolio(rows: dict[str, Rows], company: str, out: Reading) -> dict[str, A
     for job in jobs.values():
         job["milestones"].sort(key=lambda m: m["planned"])
         billed = sum(m.get("billPct", 0) for m in job["milestones"])
+        if billed and not job["contract"]:
+            out.problems.append(f"Jobs: job {job['id']} needs a Contract, because its milestones have a Bill %.")
         if billed > 1.0001:
             out.problems.append(f"Milestones: Bill % for job {job['id']} adds up to {billed * 100:.4g}%. It can't be more than 100%.")
 
@@ -763,3 +783,52 @@ def summary(portfolio: dict[str, Any]) -> str:
         count(len(portfolio["bookings"]), "booking"),
     )
     return ", ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Reading a file someone uploaded. A few kilobytes can be built to unpack into gigabytes of
+# cells, so it happens in a separate process that the system stops at a fixed memory and time.
+
+READ_MEMORY = 400 * 1024 * 1024
+READ_SECONDS = 20
+_reading = threading.Lock()
+
+
+def read_upload(data: bytes, company: str, today: str) -> tuple[dict[str, Any], list[str]]:
+    """``read_workbook`` for a file from outside."""
+    if len(data) > MAX_BYTES:
+        raise ImportProblems([TOO_BIG])
+    failed = ImportProblems(["This file takes too much time or memory to read. Copy just the job lists into a new workbook, then try again."])
+    root = str(Path(__file__).resolve().parent.parent)
+    with _reading:  # one at a time, so several uploads can't add up
+        try:
+            done = subprocess.run(
+                [sys.executable, "-m", "dashboard.importer", company, today], input=data, capture_output=True, timeout=READ_SECONDS + 5,
+                cwd=root, env={"PATH": os.environ.get("PATH", ""), "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+            )
+            result = json.loads(done.stdout)
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as error:
+            raise failed from error
+    if "problems" in result:
+        raise ImportProblems(result["problems"])
+    return result["portfolio"], result["notes"]
+
+
+def _limit() -> None:
+    try:
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_CPU, (READ_SECONDS, READ_SECONDS))
+        resource.setrlimit(resource.RLIMIT_AS, (READ_MEMORY, READ_MEMORY))
+    except (ImportError, OSError, ValueError):
+        pass  # not every system has both limits; the timeout still applies
+
+
+if __name__ == "__main__":
+    _limit()
+    try:
+        portfolio, notes = read_workbook(sys.stdin.buffer.read(), sys.argv[1], sys.argv[2])
+        answer: dict[str, Any] = {"portfolio": portfolio, "notes": notes}
+    except ImportProblems as error:
+        answer = {"problems": error.problems}
+    sys.stdout.write(json.dumps(answer))

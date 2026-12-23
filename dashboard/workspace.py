@@ -79,6 +79,23 @@ def current_approvals(records: dict[str, Any], today: str) -> dict[str, Any]:
     return {k: r for k, r in records.items() if stands(k, r)}
 
 
+def mention_billed(sweep: dict[str, Any], records: dict[str, Any]) -> None:
+    """Say on an open invoice what was already approved on that job and has since left the list.
+
+    Renaming a milestone or changing the contract makes a new invoice. Only a person knows
+    whether it replaces the approved one, so they have to see both.
+    """
+    listed = {d["id"] for d in sweep["drafts"]}
+    risks = {r["id"]: r for r in sweep["risks"]}
+    for d in sweep["drafts"]:
+        if not d.get("amount") or d["id"] in records:
+            continue
+        gone = [r for k, r in records.items() if r.get("lasts") and k not in listed and r["jobId"] == d.get("jobId")]
+        if gone:
+            said = "; ".join(f"{r['label']}, ${r['amount']:,.0f} on {r['on']}" for r in gone[-3:])
+            risks[d["riskId"]]["detail"] += f" Already approved on this job: {said}. Check this isn't the same work."
+
+
 def editable(item: dict[str, Any]) -> bool:
     """Amounts come from code, so anything with money in it is approved as computed or not at all."""
     return item["kind"] in ("slack", "email") and not item.get("amount")

@@ -223,15 +223,15 @@ export function sweepPortfolio(p: Portfolio): Sweep {
     const final = j.milestones.find((m) => !m.done && m.billPct);
     const held = final ? j.contract * (final.billPct ?? 0) : 0;
     const r = add({
-      key: `lien-waiver:${w.subId}:${j.id}`, kind: "lien-waiver", level: "blocked", jobId: j.id, owner: j.pm,
+      key: `lien-waiver:${w.subId}:${j.id}:${w.neededFor}`, kind: "lien-waiver", level: "blocked", jobId: j.id, owner: j.pm,
       title: `${sub.name} lien waiver missing`,
-      detail: `${w.neededFor} on ${j.name} (${money(held)}) cannot be collected until it arrives.`,
+      detail: `${w.neededFor} on ${j.name}${held ? ` (${money(held)})` : ""} cannot be collected until it arrives.`,
       due: final?.planned,
     });
     draft({
       kind: "slack", riskId: r.id, owner: j.pm, to: sub.slack || sub.name, jobId: j.id, task: "lienChase",
       subject: `Lien waiver for ${j.id}`,
-      body: `Hi ${sub.contact.replace(" (FAKE)", "")}, we still need your final lien waiver for ${j.name} (${j.id}) so we can close out. Could you send it by tomorrow?`,
+      body: `Hi ${sub.contact.replace(" (FAKE)", "")}, we still need your ${/^final/i.test(w.neededFor) ? "final lien waiver" : `lien waiver (${w.neededFor.toLowerCase()})`} for ${j.name} (${j.id}) so we can ${/^final/i.test(w.neededFor) ? "close out" : "release payment"}. Could you send it by tomorrow?`,
     });
   }
   steps.push({ agent: "coordinator", check: "Lien waivers before final payments", looked: p.lienWaivers.length, found });
@@ -242,7 +242,7 @@ export function sweepPortfolio(p: Portfolio): Sweep {
     for (const m of j.milestones.filter((x) => x.done && x.billPct && !x.invoiced)) {
       found += 1;
       const amount = j.contract * m.billPct!;
-      const pct = Math.round(m.billPct! * 100);
+      const pct = Number((m.billPct! * 100).toFixed(2));
       if (j.lender) {
         const r = add({
           key: `draw:${j.id}:${m.id}`, kind: "draw", level: "watch", jobId: j.id, owner: j.pm,

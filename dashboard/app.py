@@ -26,7 +26,7 @@ from .company import team_snapshot, work_day
 from .brief import build_brief, send_brief, with_brief
 from .portfolio import build_team_view, client_view, landing
 from .slack import SlackConfig, SlackConnector
-from .workspace import LIVE_DAY, Sandboxes, Workspace, current_approvals, drafted_text, overlay, role_of, unseen_edit_by
+from .workspace import LIVE_DAY, Sandboxes, Workspace, current_approvals, drafted_text, mention_billed, overlay, role_of, unseen_edit_by
 from . import import_routes, workspace_routes
 
 RUNS = {"thursday": "08:47 request", "morning": "Morning plan"}
@@ -105,12 +105,19 @@ def create_app(
 
     def snapshot(user: dict[str, str] | None) -> dict[str, Any]:
         """What this person's team sees: their imported jobs as of today, or the sample. None is the team, for automations."""
-        return team_snapshot(sample(), store_for(user), now)
+        snap = team_snapshot(sample(), store_for(user), now)
+        if snap.get("imported"):
+            mention_billed(snap["portfolio"]["sweep"], records_for(LIVE_DAY, user))
+        return snap
+
+    def records_for(day: str, user: dict[str, str] | None) -> dict[str, Any]:
+        # Demo visitors each start fresh: their approvals live in their own session, never the shared store.
+        if user and user["provider"] == "demo":
+            return dict(session.get("demoApprovals", {}))
+        return store.get("approvals", {}).get(day, {})
 
     def approvals_for(day: str, user: dict[str, str] | None) -> dict[str, Any]:
-        # Demo visitors each start fresh: their approvals live in their own session, never the shared store.
-        demo = user and user["provider"] == "demo"
-        records = dict(session.get("demoApprovals", {})) if demo else store.get("approvals", {}).get(day, {})
+        records = records_for(day, user)
         return current_approvals(records, snapshot(user)["portfolio"]["sweep"]["today"]) if day == LIVE_DAY else records
 
     def workspace_for(user: dict[str, str] | None) -> Workspace:
@@ -217,7 +224,8 @@ def create_app(
 
     def visible_audit(user: dict[str, str] | None) -> list[dict[str, Any]]:
         # Real sends name the approver and their email, so only teammates see them.
-        return list(connector.audit) if is_staff(user) else [r for r in connector.audit if r.get("mode") == "demo"]
+        # A demo visitor sees their own previews: they may hold jobs that visitor imported.
+        return list(connector.audit) if is_staff(user) else store_for(user).get("slackLog", [])
 
     def visible_status(user: dict[str, str] | None) -> dict[str, Any]:
         status = connector.status()
@@ -339,7 +347,7 @@ def create_app(
         if draft:
             draft = drafted_text(draft, work)
             text = f"_For {draft['to']}:_ {draft['body']}" if draft["kind"] == "slack" else None
-            return {"label": draft["subject"], "slack": text, "lasts": bool(draft.get("amount"))}
+            return {"label": draft["subject"], "slack": text, "amount": draft.get("amount"), "jobId": draft.get("jobId")}
         risk = next((r for r in sweep["risks"] if r["id"] == item_id), None)
         if risk:
             return {"label": risk["title"], "slack": None}
@@ -373,10 +381,13 @@ def create_app(
                 return {"error": "That item is no longer in today's sweep"}, 404
             record = {"act": act, "by": user["name"], "at": datetime.now().strftime("%-I:%M %p"), "detail": "", "via": via}
             if day == LIVE_DAY:
-                record.update(on=today, lasts=bool(item.get("lasts")))
+                record["on"] = today
+                if act == "approve" and item.get("amount"):
+                    record.update(lasts=True, amount=item["amount"], jobId=item["jobId"], label=item["label"])
             if act == "approve" and item["slack"]:
                 if user["provider"] == "demo":
                     result = connector.preview(item["slack"], context=item["label"], approved_by=user["name"])
+                    store_for(user).append("slackLog", result, keep=30)
                 else:
                     result = connector.send(item["slack"], context=item["label"], approved_by=f"{user['name']} ({user['email']})")
                 record["detail"] = {"sent": "Posted to Slack", "dry-run": "Preview only: nothing was posted", "error": result["detail"]}[result["result"]]

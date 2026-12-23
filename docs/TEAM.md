@@ -39,7 +39,7 @@ To run the database tests locally, set `TEST_DATABASE_URL` to an empty test data
 
 ## Not doing
 
-- Real job data. The list still comes from the sample builder until an import exists.
+- Editing jobs in the app. They come from the sample builder, or from your spreadsheet: see [IMPORT.md](IMPORT.md).
 - Several companies in one deployment, or more than one server worker.
 - Sending email or changing calendars.
 - Email or push notifications for handoffs and notes.

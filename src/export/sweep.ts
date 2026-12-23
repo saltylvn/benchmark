@@ -23,13 +23,31 @@ export interface SweepOutput {
   changes: Changes | null;
 }
 
-/** What turns a known issue into a new one that needs a fresh decision. */
+/**
+ * What turns a known issue into a new one that needs a fresh decision. For most drafts that
+ * includes the words, so an approval or an edit can never carry over to a different message.
+ */
 function episode(r: Risk, p: Portfolio, sweep: Sweep): string[] {
-  const amount = sweep.drafts.find((d) => d.riskId === r.id)?.amount;
-  const parts = [r.key, r.level, r.due ?? "", amount === undefined ? "" : String(amount)];
-  if (r.kind === "client-update") parts.push(p.jobs.find((j) => j.id === r.jobId)!.lastClientUpdate);
-  if (r.kind === "late-milestone") parts.push(sweep.statuses.find((s) => s.jobId === r.jobId)!.nextMilestone?.name ?? "");
-  return parts;
+  const draft = sweep.drafts.find((d) => d.riskId === r.id);
+  const job = p.jobs.find((j) => j.id === r.jobId);
+  const known = [r.key, r.level];
+  switch (r.kind) {
+    // Money is asked for once per amount, however the rest of the draft reads.
+    case "invoice":
+    case "draw":
+      return [...known, String(draft?.amount)];
+    // These drafts are reworded as days pass, so they are known by the fact behind them.
+    case "insurance":
+      return [...known, p.subs.find((s) => r.key === `insurance:${s.id}`)?.coiExpires ?? ""];
+    case "client-update":
+      return [...known, job?.lastClientUpdate ?? ""];
+    case "closing":
+      return [...known, job?.closing ?? "", job?.milestones.find((m) => !m.done)?.name ?? ""];
+    case "late-milestone":
+      return [...known, sweep.statuses.find((s) => s.jobId === r.jobId)?.nextMilestone?.name ?? ""];
+    default:
+      return [...known, r.due ?? "", draft?.to ?? "", draft?.body ?? ""];
+  }
 }
 
 /**

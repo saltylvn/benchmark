@@ -12,7 +12,7 @@ import openpyxl
 
 from dashboard import company
 from dashboard.app import create_app
-from dashboard.importer import MAX_BYTES, MAX_ROWS, ImportProblems, day, percent, read_workbook, shift, write_workbook
+from dashboard.importer import MAX_BYTES, MAX_ROWS, ImportProblems, day, percent, read_upload, read_workbook, shift, write_workbook
 from dashboard.insights import DEFAULT_SNAPSHOT, load_snapshot
 from dashboard.slack import SlackConfig, SlackConnector
 from dashboard.store import JsonStore, PostgresStore
@@ -110,6 +110,12 @@ class ReaderTest(unittest.TestCase):
         steps = [{"Job number": 7, "Milestone": m, "Planned": "3/1/2027", "Bill %": 60} for m in ("Demo", "Tile")]
         self.assertIn("job 7 adds up to 120%", self.problems(book(Jobs=[JOB], Milestones=steps)))
 
+    def test_billing_needs_a_contract_and_paid_is_not_billed(self):
+        step = {"Job number": 7, "Milestone": "Demo", "Planned": "2/1/2027", "Done": "2/1/2027", "Bill %": 30, "Paid": "No", "Invoiced": "Yes"}
+        self.assertIn("job 7 needs a Contract", self.problems(book(Jobs=[JOB], Milestones=[step])))
+        got, _ = read(Jobs=[{**JOB, "Contract": 1000}], Milestones=[step])
+        self.assertTrue(got["jobs"][0]["milestones"][0]["invoiced"])
+
     def test_finished_jobs_leave_with_their_rows(self):
         got, notes = read(
             Jobs=[JOB, {**JOB, "Job number": 8, "Stage": "Complete"}],
@@ -155,6 +161,26 @@ class ReaderTest(unittest.TestCase):
         with mock.patch("openpyxl.load_workbook") as opened:
             self.assertIn("too large once opened", self.problems(out.getvalue()))
         opened.assert_not_called()
+
+    def test_a_workbook_built_to_waste_time_is_refused(self):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("xl/styles.xml", b"<xf/>" * 1_000_000)
+        with mock.patch("openpyxl.load_workbook") as opened:
+            self.assertIn("too large once opened", self.problems(out.getvalue()))
+        opened.assert_not_called()
+        self.assertIn("more than 40 sheets", self.problems(book(**{f"S{n}": [JOB] for n in range(41)})))
+
+    def test_a_hostile_upload_is_stopped_by_the_memory_limit(self):
+        out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(write_workbook())) as good, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as bad:
+            for part in good.infolist():
+                cells = b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">' + b"<c/>" * 7_000_000 + b"</row></sheetData></worksheet>"
+                bad.writestr(part.filename, cells if part.filename == "xl/worksheets/sheet2.xml" else good.read(part.filename))
+        self.assertLess(len(out.getvalue()), 60_000)
+        with self.assertRaises(ImportProblems):
+            read_upload(out.getvalue(), "Acme", TODAY)
+        self.assertEqual(read_upload(book(Jobs=[{**JOB, "Job name": "Peña"}]), "Zoë's", TODAY)[0]["jobs"][0]["name"], "Peña")
 
     def test_empty_formatted_rows_do_not_count(self):
         wb = openpyxl.load_workbook(io.BytesIO(book(Jobs=[JOB])))
@@ -318,11 +344,29 @@ class ImportPageTest(unittest.TestCase):
         self.assertIn("Client update", kinds)
         self.assertNotIn("Invoice", kinds)
 
-    def test_a_changed_amount_is_a_new_decision(self):
+    def test_a_changed_amount_is_a_new_decision_that_names_the_old_one(self):
         upload(self.pat, jobs_file())
+        self.assertNotIn("Already approved", self.item("Invoice")["why"])
         post(self.pat, f"/work/items/{self.item('Invoice')['id']}/approve", seen="0")
         upload(self.pat, jobs_file(Contract=30000))
         self.assertEqual(self.item("Invoice")["amount"], 9000)
+        self.assertIn("Already approved on this job: Invoice: Smith bath, Demo, $6,000 on 2027-02-10", self.item("Invoice")["why"])
+
+    def test_one_demo_visitors_drafts_never_reach_another_or_the_team(self):
+        visitor = self.site.demo()
+        upload(visitor, jobs_file())
+        nudge = next(i for i in visitor.get("/api/team").get_json()["queue"] if i["kindLabel"] == "Insurance")
+        post(visitor, f"/work/items/{nudge['id']}/approve", seen="0")
+        self.assertIn("Volt Electric", html(visitor.get("/api/slack/audit")))
+        for other in (self.site.demo(), self.pat):
+            self.assertNotIn("Volt", html(other.get("/api/slack/audit")))
+        self.assertNotIn("Volt", json.dumps(self.site.store.get("slackLog", [])))
+
+    def test_a_long_brief_is_split_for_slack(self):
+        blocks = self.site.slack.build_payload("\n".join(["x" * 90] * 100), "c", "p")["blocks"][:-1]
+        self.assertGreater(len(blocks), 1)
+        self.assertTrue(all(len(b["text"]["text"]) <= 3000 for b in blocks))
+        self.assertEqual("\n".join(b["text"]["text"] for b in blocks), "\n".join(["x" * 90] * 100))
 
     def test_a_bad_file_changes_nothing_and_says_why(self):
         upload(self.pat, jobs_file())

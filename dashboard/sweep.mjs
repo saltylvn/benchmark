@@ -339,13 +339,13 @@ ${p.company}`
     const final = j.milestones.find((m) => !m.done && m.billPct);
     const held = final ? j.contract * (final.billPct ?? 0) : 0;
     const r = add({
-      key: `lien-waiver:${w.subId}:${j.id}`,
+      key: `lien-waiver:${w.subId}:${j.id}:${w.neededFor}`,
       kind: "lien-waiver",
       level: "blocked",
       jobId: j.id,
       owner: j.pm,
       title: `${sub.name} lien waiver missing`,
-      detail: `${w.neededFor} on ${j.name} (${money(held)}) cannot be collected until it arrives.`,
+      detail: `${w.neededFor} on ${j.name}${held ? ` (${money(held)})` : ""} cannot be collected until it arrives.`,
       due: final?.planned
     });
     draft({
@@ -356,7 +356,7 @@ ${p.company}`
       jobId: j.id,
       task: "lienChase",
       subject: `Lien waiver for ${j.id}`,
-      body: `Hi ${sub.contact.replace(" (FAKE)", "")}, we still need your final lien waiver for ${j.name} (${j.id}) so we can close out. Could you send it by tomorrow?`
+      body: `Hi ${sub.contact.replace(" (FAKE)", "")}, we still need your ${/^final/i.test(w.neededFor) ? "final lien waiver" : `lien waiver (${w.neededFor.toLowerCase()})`} for ${j.name} (${j.id}) so we can ${/^final/i.test(w.neededFor) ? "close out" : "release payment"}. Could you send it by tomorrow?`
     });
   }
   steps.push({ agent: "coordinator", check: "Lien waivers before final payments", looked: p.lienWaivers.length, found });
@@ -365,7 +365,7 @@ ${p.company}`
     for (const m of j.milestones.filter((x) => x.done && x.billPct && !x.invoiced)) {
       found += 1;
       const amount = j.contract * m.billPct;
-      const pct = Math.round(m.billPct * 100);
+      const pct = Number((m.billPct * 100).toFixed(2));
       if (j.lender) {
         const r = add({
           key: `draw:${j.id}:${m.id}`,
@@ -699,11 +699,26 @@ function buildDigest(p, statuses, risks, drafts) {
 
 // src/export/sweep.ts
 function episode(r, p, sweep) {
-  const amount = sweep.drafts.find((d) => d.riskId === r.id)?.amount;
-  const parts = [r.key, r.level, r.due ?? "", amount === void 0 ? "" : String(amount)];
-  if (r.kind === "client-update") parts.push(p.jobs.find((j) => j.id === r.jobId).lastClientUpdate);
-  if (r.kind === "late-milestone") parts.push(sweep.statuses.find((s) => s.jobId === r.jobId).nextMilestone?.name ?? "");
-  return parts;
+  const draft = sweep.drafts.find((d) => d.riskId === r.id);
+  const job = p.jobs.find((j) => j.id === r.jobId);
+  const known = [r.key, r.level];
+  switch (r.kind) {
+    // Money is asked for once per amount, however the rest of the draft reads.
+    case "invoice":
+    case "draw":
+      return [...known, String(draft?.amount)];
+    // These drafts are reworded as days pass, so they are known by the fact behind them.
+    case "insurance":
+      return [...known, p.subs.find((s) => r.key === `insurance:${s.id}`)?.coiExpires ?? ""];
+    case "client-update":
+      return [...known, job?.lastClientUpdate ?? ""];
+    case "closing":
+      return [...known, job?.closing ?? "", job?.milestones.find((m) => !m.done)?.name ?? ""];
+    case "late-milestone":
+      return [...known, sweep.statuses.find((s) => s.jobId === r.jobId)?.nextMilestone?.name ?? ""];
+    default:
+      return [...known, r.due ?? "", draft?.to ?? "", draft?.body ?? ""];
+  }
 }
 function withStableIds(sweep, p) {
   const taken = /* @__PURE__ */ new Set();

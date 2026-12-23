@@ -34,6 +34,42 @@ describe("the check for imported jobs", () => {
     assert.notEqual(after.get("client-update:J-1031"), before.get("client-update:J-1031"));
   });
 
+  it("never lets an approval carry over to a different message", () => {
+    const booked = (first: "J-1031" | "J-1036") => {
+      const p = clone();
+      p.bookings = [{ subId: "northfork", jobId: "J-1031", date: "2026-03-20", task: "A" }, { subId: "northfork", jobId: "J-1036", date: "2026-03-20", task: "B" }];
+      for (const j of p.jobs) if (j.id === "J-1031" || j.id === "J-1036") j.milestones = [{ id: "m", name: "M", planned: j.id === first ? "2026-03-21" : "2026-03-25", done: null }];
+      return ids(p).get("double-booking:northfork|2026-03-20");
+    };
+    assert.ok(booked("J-1031"));
+    assert.notEqual(booked("J-1031"), booked("J-1036"));
+    const p = clone();
+    p.jobs.find((j) => j.id === "J-1050")!.selections!.push({ item: "Lighting", due: "2026-03-10", done: false });
+    assert.notEqual(ids(p).get("selections:J-1050"), ids(PORTFOLIO).get("selections:J-1050"));
+  });
+
+  it("keeps two waivers from one sub apart, and does not renew a nudge for each booking", () => {
+    const p = clone();
+    p.lienWaivers = ["Rough-in draw", "Final payment"].map((neededFor) => ({ subId: "clearline", jobId: "J-1027", received: false, neededFor }));
+    const both = ids(p);
+    p.lienWaivers[0]!.received = true;
+    assert.equal(ids(p).get("lien-waiver:clearline:J-1027:Final payment"), both.get("lien-waiver:clearline:J-1027:Final payment"));
+    assert.notEqual(both.get("lien-waiver:clearline:J-1027:Rough-in draw"), both.get("lien-waiver:clearline:J-1027:Final payment"));
+    const day = (today: string) => {
+      const q = clone();
+      q.today = today;
+      q.bookings = ["2026-03-12", "2026-03-13"].map((date) => ({ subId: "brightspark", jobId: "J-1038", date, task: "Wiring" }));
+      return ids(q).get("insurance:brightspark");
+    };
+    assert.equal(day("2026-03-12"), day("2026-03-13"));
+  });
+
+  it("states a fractional share exactly", () => {
+    const p = clone();
+    p.jobs.find((j) => j.id === "J-1031")!.milestones.find((m) => m.id === "drywall")!.billPct = 0.125;
+    assert.match(runSweep({ data: p, before: null }).sweep.drafts.find((d) => d.subject.includes("Drywall"))!.body, /12\.5% of the \$62,000 contract: \$7,750/);
+  });
+
   it("keeps ids from one morning to the next while nothing changed", () => {
     const p = clone();
     p.today = addDays(p.today, 1);

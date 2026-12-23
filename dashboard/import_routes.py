@@ -11,7 +11,7 @@ from flask import Flask, Response, flash, redirect, request, session, url_for
 
 from . import auth
 from .company import DEFAULT_ZONE, ZONES, check_portfolio, remove_import, save_import, today_in, undo_import
-from .importer import MAX_BYTES, SHEETS, ImportProblems, read_workbook, shift, summary, text, write_workbook
+from .importer import MAX_BYTES, SHEETS, ImportProblems, read_upload, shift, summary, text, write_workbook
 from .store import JsonStore, PostgresStore
 from .workspace_routes import Pages, Services
 
@@ -98,7 +98,7 @@ def register(
                 if not company:
                     raise ImportProblems(["Fill in your company's name."])
                 today = today_in(zone, now)
-                portfolio, notes = read_workbook(upload.stream.read(MAX_BYTES + 1), company, today)
+                portfolio, notes = read_upload(upload.stream.read(MAX_BYTES + 1), company, today)
                 if user["provider"] == "demo" and len(portfolio["jobs"]) > MAX_DEMO_JOBS:
                     raise ImportProblems([f"The demo takes up to {MAX_DEMO_JOBS} jobs. Sign in to import them all."])
                 check_portfolio(portfolio, None, today)  # if the morning check can't run on it, don't save it
