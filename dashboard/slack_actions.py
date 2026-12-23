@@ -69,6 +69,11 @@ def _context(*parts: str) -> Message:
     return {"type": "context", "elements": [{"type": "mrkdwn", "text": " · ".join(p for p in parts if p)}]}
 
 
+def _plain(text: str) -> list[Message]:
+    """The exact words, never cut. Slack caps a section, so a long text takes several."""
+    return [{"type": "section", "text": {"type": "plain_text", "text": text[i : i + SECTION_LIMIT], "emoji": False}} for i in range(0, len(text), SECTION_LIMIT)]
+
+
 def shown(item: dict[str, Any]) -> str:
     """Identifies the words on a card, so a press only ever counts for what the person read."""
     return fingerprint(*(item.get(k) for k in ("kind", "title", "why", "to", "subject", "body", "amount", "draftVersion")))
@@ -81,10 +86,10 @@ def _button(act: str, label: str, value: str, **more: Any) -> Message:
 def card(item: dict[str, Any], day: str, link: str) -> Message:
     """One item as a Slack message: the full draft, then buttons or what was decided."""
     title = item["title"][:250]
-    why = f"\n{esc(item['why'][:1000])}" if item.get("why") else ""
     due = item.get("dueLabel")
     blocks: list[Message] = [
-        {"type": "section", "text": {"type": "mrkdwn", "text": f"*{esc(title)}*{why}"}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": f"*{esc(title)}*"}},
+        *_plain(item.get("why") or ""),
         _context(
             esc(item["kindLabel"]),
             f"Due {esc(due)}" if due and due != "Overdue" else esc(due or ""),
@@ -96,9 +101,7 @@ def card(item: dict[str, Any], day: str, link: str) -> Message:
     if item["kind"] == "email" and item.get("subject"):
         blocks.append(_context(f"Subject: {esc(item['subject'])}"))
     body = item.get("body") or ""
-    # Plain text shows the exact words. Slack caps a section, so a long draft takes two.
-    for start in range(0, len(body), SECTION_LIMIT):
-        blocks.append({"type": "section", "text": {"type": "plain_text", "text": body[start : start + SECTION_LIMIT], "emoji": False}})
+    blocks += _plain(body)
 
     record = item.get("record")
     if record:

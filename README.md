@@ -158,7 +158,7 @@ flowchart LR
 | **Service** | Python 3.10+, Flask 3, Jinja, gunicorn, ruff |
 | **Front end** | Server-rendered HTML, plain JavaScript, design tokens for a paper-and-ink light mode and a navy dark mode, installable PWA |
 | **Infra** | Render (Blueprint), GitHub Actions (CI and a scheduled brief), n8n |
-| **Tests** | 242: 83 TypeScript (fixtures, property tests, cross-language webhook signatures) and 159 Python (routes, the team workspace, Postgres, OAuth, Slack and its buttons, automation API, webhooks, scheduler, security headers, deploy) |
+| **Tests** | 243: 83 TypeScript (fixtures, property tests, cross-language webhook signatures) and 160 Python (routes, the team workspace, Postgres, OAuth, Slack and its buttons, automation API, webhooks, scheduler, security headers, deploy) |
 
 ## Design decisions
 

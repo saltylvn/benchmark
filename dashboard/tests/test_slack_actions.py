@@ -218,6 +218,10 @@ class CardsTest(unittest.TestCase):
         self.assertLessEqual(max(map(len, plain)), 3000)
         self.assertNotIn("<!channel>", words(message))
 
+    def test_a_warning_at_the_end_of_a_long_reason_is_shown(self):
+        item = {"id": "D5", "kind": "invoice", "kindLabel": "Invoice", "title": "Bill it", "why": "y" * 3500 + " Already approved: $900.", "body": "b", "action": "Approve invoice", "draftVersion": 0, "state": "open", "record": None}
+        self.assertIn("Already approved: $900.", words(card(item, DAY, "")))
+
     def test_approving_the_brief_in_the_app_posts_buttons_too(self):
         c = Channel(post=False)
         c.client.post("/api/v1/approvals", headers=bearer(), json={"id": "digest", "act": "approve", "by": {"name": "Pat", "email": "pat@summit.example"}})
