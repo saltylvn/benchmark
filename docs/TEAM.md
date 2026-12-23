@@ -20,6 +20,17 @@ Open pages check for changes every 15 seconds. If you are typing, the page waits
 - **Approvals are final.** A second approval changes nothing and posts nothing. Items moved to later can be reopened.
 - **Email still leaves from your own mailbox.** After approval, **Open in my mail app** fills in the message. Benchmark does not send it.
 
+## Approve from Slack
+
+The morning brief posts to Slack, and its six most urgent open items follow in that message's thread. Each shows the full draft with **Approve** and **Later** buttons. Setup is in [DEPLOY.md](DEPLOY.md#approve-from-slack).
+
+- **Same people, same rules.** Benchmark looks up the Slack account's email and applies the sign-in list and roles below. Members can press Later but not Approve. Guests from another company's workspace can do neither.
+- **You approve the words you read.** If the draft changed after it was posted, the press is refused and the message is redrawn with the new version.
+- **A message stays up to date when you press it.** An approval made on the website shows in Slack only when someone next presses that message. Nothing is approved or posted twice.
+- **Later can be undone.** The message keeps its Approve button.
+
+Everyone in the Slack channel can read these drafts, including invoice amounts, so use an internal channel.
+
 ## Set who can approve
 
 | Setting | Effect |
@@ -43,3 +54,4 @@ To run the database tests locally, set `TEST_DATABASE_URL` to an empty test data
 - Several companies in one deployment, or more than one server worker.
 - Sending email or changing calendars.
 - Email or push notifications for handoffs and notes.
+- Editing a draft inside Slack. Each message links to the item in Benchmark.

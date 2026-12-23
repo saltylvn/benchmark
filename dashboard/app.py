@@ -26,7 +26,7 @@ from .brief import build_brief, send_brief, with_brief
 from .portfolio import build_team_view, client_view, landing
 from .slack import SlackConfig, SlackConnector
 from .workspace import Sandboxes, Workspace, drafted_text, overlay, role_of, unseen_edit_by
-from . import workspace_routes
+from . import slack_actions, workspace_routes
 
 RUNS = {"thursday": "08:47 request", "morning": "Morning plan"}
 
@@ -341,6 +341,7 @@ def create_app(
             return {"error": "Your role can prepare work but not approve it. Ask an approver on your team"}, 403
         day = snapshot()["portfolio"]["sweep"]["today"]
         workspace = workspace_for(user)
+        brief_ts = None
         with posting:
             done = approvals_for(day, user).get(item_id)
             if done and done["act"] in ("approve", act):
@@ -361,6 +362,7 @@ def create_app(
                 record["detail"] = {"sent": "Posted to Slack", "dry-run": "Preview only: nothing was posted", "error": result["detail"]}[result["result"]]
                 if result["result"] == "error":
                     return {"error": SLACK_FAILED}, 502
+                brief_ts = result.get("ts") if item_id == "digest" else None
             elif act == "approve":
                 record["detail"] = "Saved as approved. Calendar, email, and invoices stay drafts in this demo"
             if user["provider"] == "demo":
@@ -371,6 +373,8 @@ def create_app(
         if user["provider"] != "demo":
             # Demo clicks stay private to the visitor; real approvals are announced to automations.
             hooks.emit("approval.recorded", {"day": day, "item": {"id": item_id, "label": item["label"]}, **record, "provider": user["provider"]})
+        if brief_ts and app.extensions["after_brief"]:
+            app.extensions["after_brief"](brief_ts)
         return record, 200
 
     def version(value: Any) -> int | None:
@@ -449,7 +453,7 @@ def create_app(
         with posting:
             if store.get("briefSent") == sent_on and not body.get("force"):
                 return jsonify({"result": "already-sent", "date": day})
-            result = send_brief(connector, build_brief(snap, load_json(Path(assumptions_path))))
+            result = send_brief(connector, build_brief(snap, load_json(Path(assumptions_path))), after=app.extensions["after_brief"])
             if result["result"] == "error":
                 return jsonify({"result": "error", "detail": SLACK_FAILED}), 502
             if result["result"] == "sent":
@@ -473,22 +477,21 @@ def create_app(
         record, status = record_approval(str(body.get("id", "")), body.get("act"), {"name": name[:80], "email": email[:120], "provider": "automation"}, "api", version(body.get("draftVersion")))
         return jsonify(record), status
 
-    workspace_routes.register(
-        app,
-        workspace_routes.Services(
-            env=env,
-            snapshot=snapshot,
-            assumptions=lambda: load_json(Path(assumptions_path)),
-            current_user=current_user,
-            workspace_for=workspace_for,
-            approvals_for=approvals_for,
-            record_approval=record_approval,
-            may_approve=may_approve,
-            slack_status=visible_status,
-            csrf_token=csrf_token,
-            posting=posting,
-        ),
+    services = workspace_routes.Services(
+        env=env,
+        snapshot=snapshot,
+        assumptions=lambda: load_json(Path(assumptions_path)),
+        current_user=current_user,
+        workspace_for=workspace_for,
+        approvals_for=approvals_for,
+        record_approval=record_approval,
+        may_approve=may_approve,
+        slack_status=visible_status,
+        csrf_token=csrf_token,
+        posting=posting,
     )
+    workspace_routes.register(app, services)
+    app.extensions["after_brief"] = slack_actions.register(app, services, connector, public_url(env), background=webhook_background)
 
     # -- JSON API: the same data the page renders --------------------------
 

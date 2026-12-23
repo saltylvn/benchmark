@@ -45,6 +45,6 @@ if __name__ == "__main__":
     if brief_at:
         from .brief import start_scheduler
 
-        start_scheduler(app.extensions["slack"], brief_at)
+        start_scheduler(app.extensions["slack"], brief_at, after=app.extensions["after_brief"])
         print(f"Morning brief posts to Slack daily at {brief_at} (sends only if SLACK_SEND_ENABLED=1).")
     app.run(host=host, port=port, debug=os.environ.get("FLASK_DEBUG") == "1", use_reloader=False)

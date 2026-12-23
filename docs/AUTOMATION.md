@@ -43,6 +43,8 @@ Events: `approval.recorded` (real approvals only; demo clicks are never sent) an
 {"at":"2026-03-12T14:05:00+00:00","data":{"act":"approve","by":"Renee Walsh","day":"2026-03-12","item":{"id":"D6","label":"Draw request: Ridgeview Lot 14, Dried in"},"via":"api", "...": "..."},"event":"approval.recorded","id":"<delivery uuid>"}
 ```
 
+`via` says where the approval happened: `app`, `api` or `slack`.
+
 Headers: `X-Benchmark-Event`, `X-Benchmark-Delivery`, `X-Benchmark-Timestamp`, and `X-Benchmark-Signature: sha256=HMAC_SHA256(secret, "<timestamp>.<body>")`.
 
 - **Canonical body:** sorted keys, no spaces, UTF-8, whole numbers as integers. A receiver can rebuild the exact bytes with `JSON.stringify(parsed)` (n8n, Node) or `json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False)` (Python).
@@ -82,7 +84,6 @@ Headers: `X-Benchmark-Event`, `X-Benchmark-Delivery`, `X-Benchmark-Timestamp`, a
 
 ## 7. More automation worth adding
 
-- **Approve from Slack:** interactive buttons on each draft (Slack Block Kit plus a signed `/slack/actions` endpoint) that call the same approval path with the clicker as the approver.
 - **Gmail and Outlook drafts:** on `approval.recorded` for an email draft, n8n creates the draft in the PM's mailbox. A person still presses Send.
 - **Spreadsheet import:** a nightly n8n or Windmill job reads the builder's job sheet into the `Portfolio` shape, then re-runs the morning check.
 - **Calendar feed:** an iCal (`.ics`) feed of the two-week look-ahead for Google, Apple or Outlook calendars.

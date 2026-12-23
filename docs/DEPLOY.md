@@ -45,6 +45,20 @@ Every merge to `main` redeploys on its own.
    - `SLACK_BOT_TOKEN` and `SLACK_CHANNEL`: the dashboard shows Slack as connected.
    - `SLACK_SEND_ENABLED=1`: only when you want a signed-in PM's approval to post for real. Demo visitors never post.
 
+### Approve from Slack
+
+With the steps above done, this adds **Approve** and **Later** buttons under the morning brief.
+
+1. In your Slack app under **OAuth & Permissions**, add two more **Bot Token Scopes**: `users:read` and `users:read.email`. Benchmark uses them to see who pressed a button.
+2. Tap **Reinstall to Workspace**. If the bot token changed, update `SLACK_BOT_TOKEN` in Render.
+3. Under **Interactivity & Shortcuts**, turn **Interactivity** on and set the **Request URL** to `https://benchmark-qypb.onrender.com/slack/actions`.
+4. Under **Basic Information**, copy the **Signing Secret** into Render as `SLACK_SIGNING_SECRET`.
+5. Set `ALLOWED_EMAILS` or `ALLOWED_EMAIL_DOMAINS` first. With neither set, anyone in the Slack workspace who can see the channel can approve.
+
+The next brief that posts carries the buttons. To see them right away, run the **Morning brief** workflow in GitHub Actions with *force* ticked.
+
+On the free plan the site may be asleep when someone presses a button. Slack then shows a warning after 3 seconds. Wait a minute and press again: an approval only ever counts once.
+
 Never paste these secrets into chat, email, or the repo. They belong only in Render's Environment tab.
 
 ## Every setting
@@ -59,5 +73,6 @@ Everything is optional. Fill these in under the service's **Environment** tab, a
 | `ALLOWED_EMAILS` | Only these exact addresses can sign in. Use it when the team signs in with personal Gmail. |
 | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | Connects Slack. Previews only, until the next line is set. |
 | `SLACK_SEND_ENABLED=1` | Lets a signed-in PM's approval actually post. Demo visitors never post. |
+| `SLACK_SIGNING_SECRET` | Adds Approve and Later buttons in Slack. Needs the three Slack settings above. |
 
 The site works out its own public address from Render (`RENDER_EXTERNAL_URL`). Sign-in links and secure cookies use https automatically. Set `PUBLIC_URL` only if you add your own domain.

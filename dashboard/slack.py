@@ -9,6 +9,9 @@ Two ways to connect, picked from the environment:
 Nothing is posted unless ``SLACK_SEND_ENABLED=1`` *and* a PM presses
 "Approve & send" on the dashboard. Otherwise the send is a dry run that shows
 the exact payload Slack would receive. The agents never call this module.
+
+With the bot token and ``SLACK_SIGNING_SECRET``, the morning brief also carries
+Approve and Later buttons (see slack_actions.py).
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -39,6 +43,7 @@ class SlackConfig:
     channel: str = ""
     webhook_url: str = ""
     send_enabled: bool = False
+    signing_secret: str = ""
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> SlackConfig:
@@ -48,6 +53,7 @@ class SlackConfig:
             channel=env.get("SLACK_CHANNEL", "").strip(),
             webhook_url=env.get("SLACK_WEBHOOK_URL", "").strip(),
             send_enabled=env.get("SLACK_SEND_ENABLED", "").strip() == "1",
+            signing_secret=env.get("SLACK_SIGNING_SECRET", "").strip(),
         )
 
     @property
@@ -57,6 +63,11 @@ class SlackConfig:
         if self.webhook_url:
             return "webhook"
         return "none"
+
+    @property
+    def interactive(self) -> bool:
+        """Buttons need a bot to post and update cards, and the secret that proves a press came from Slack."""
+        return bool(self.bot_token and self.channel and self.signing_secret and self.send_enabled)
 
 
 @dataclass
@@ -69,6 +80,7 @@ class SlackConnector:
     status_ttl: float = 60.0
     clock: Callable[[], float] = time.monotonic
     _status_cache: tuple[float, dict[str, Any]] | None = field(default=None, repr=False)
+    _team: str | None = field(default=None, repr=False)
 
     def _log(self, record: dict[str, Any]) -> None:
         self.audit.append(record)
@@ -144,8 +156,18 @@ class SlackConnector:
         self._log(record)
         return record
 
-    def send(self, text: str, *, context: str, approved_by: str) -> dict[str, Any]:
-        payload = self.build_payload(text, context, approved_by)
+    def send(
+        self,
+        text: str,
+        *,
+        context: str,
+        approved_by: str,
+        blocks: list[dict[str, Any]] | None = None,
+        thread_ts: str | None = None,
+    ) -> dict[str, Any]:
+        payload = {"text": text, "blocks": blocks} if blocks else self.build_payload(text, context, approved_by)
+        if thread_ts:
+            payload["thread_ts"] = thread_ts
         record: dict[str, Any] = {
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "context": context,
@@ -163,7 +185,7 @@ class SlackConnector:
                 if not self.config.channel:
                     raise SlackError("SLACK_CHANNEL is not set.")
                 data = self._api("chat.postMessage", {"channel": self.config.channel, **payload})
-                record.update(result="sent", detail=f"Posted to {data.get('channel')} at ts {data.get('ts')}.")
+                record.update(result="sent", detail=f"Posted to {data.get('channel')} at ts {data.get('ts')}.", ts=data.get("ts"))
             else:
                 self._webhook(payload)
                 record.update(result="sent", detail="Posted through the incoming webhook.")
@@ -172,16 +194,37 @@ class SlackConnector:
         self._log(record)
         return record
 
+    # -- buttons -----------------------------------------------------------
+
+    def update(self, channel: str, ts: str, message: dict[str, Any]) -> None:
+        """Redraw a message this bot posted."""
+        self._api("chat.update", {"channel": channel, "ts": ts, **message})
+
+    def whisper(self, channel: str, user_id: str, text: str, thread_ts: str | None = None) -> None:
+        """Say something only one person can see."""
+        self._api("chat.postEphemeral", {"channel": channel, "user": user_id, "text": text, **({"thread_ts": thread_ts} if thread_ts else {})})
+
+    def person(self, user_id: str) -> dict[str, Any]:
+        """Name and confirmed email behind a Slack id. ``home`` is False for bots, removed people and other companies."""
+        if self._team is None:
+            self._team = self._api("auth.test", {}).get("team_id") or ""
+        user = self._api("users.info", {"user": user_id}, form=True)["user"]
+        profile = user.get("profile") or {}
+        email = "" if user.get("is_email_confirmed") is False else (profile.get("email") or "").strip()
+        outside = user.get("deleted") or user.get("is_bot") or user.get("is_stranger") or not self._team or user.get("team_id") != self._team
+        return {"name": (user.get("real_name") or profile.get("real_name") or user.get("name") or email).strip(), "email": email, "home": not outside}
+
     # -- transport ---------------------------------------------------------
 
-    def _api(self, method: str, body: dict[str, Any]) -> dict[str, Any]:
+    def _api(self, method: str, body: dict[str, Any], form: bool = False) -> dict[str, Any]:
+        """Call the Web API. ``form`` is for methods that ignore a JSON body, such as users.info."""
         request = urllib.request.Request(
             f"{API}/{method}",
-            data=json.dumps(body).encode(),
+            data=(urllib.parse.urlencode(body) if form else json.dumps(body)).encode(),
             method="POST",
             headers={
                 "Authorization": f"Bearer {self.config.bot_token}",
-                "Content-Type": "application/json; charset=utf-8",
+                "Content-Type": "application/x-www-form-urlencoded" if form else "application/json; charset=utf-8",
             },
         )
         data = self._open_json(request)
