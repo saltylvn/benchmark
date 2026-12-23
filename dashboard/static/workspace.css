@@ -167,5 +167,5 @@
 .ws-problems p { margin: 0 0 8px; } .ws-problems ul, .ws-notes { margin: 0; padding-left: 20px; }
 .ws-problems li, .ws-notes li { padding: 3px 0; overflow-wrap: anywhere; }
 .ws-sheet-guide { border-bottom: 1px solid var(--line); }
-.ws-sheet-guide summary { line-height: var(--tap); font-weight: 600; cursor: pointer; }
+.ws-sheet-guide summary { display: list-item; line-height: var(--tap); font-weight: 600; cursor: pointer; }
 .ws-sheet-guide p { margin: 0 0 8px; }
