@@ -290,6 +290,20 @@ class EditTest(unittest.TestCase):
         do(self.maria, "D1", "edit", body="Maria's <own> words", seen="1")  # saving again is a choice now
         self.assertEqual(self.team.saved()["edit"]["body"], "Maria's <own> words")
 
+    def test_refused_words_are_handed_back(self):
+        do(self.renee, "D1", "approve", seen="0")
+        page = text(do(self.maria, "D1", "edit", body="Took me ten minutes", seen="0"))
+        self.assertIn("was not saved", page)
+        self.assertIn("Took me ten minutes</textarea>", page)
+        self.assertIn("My long note</textarea>", text(do(self.maria, "D2", "note", text="My long note", stamp="old")))
+
+    def test_putting_back_from_an_old_page_says_so(self):
+        do(self.renee, "D1", "edit", body="One", seen="0")
+        do(self.renee, "D1", "edit", body="Two", seen="1")
+        page = text(do(self.maria, "D1", "restore", seen="1"))
+        self.assertIn("nothing was put back", page)
+        self.assertNotIn("data-dirty", page)
+
     def test_a_page_showing_something_else_cannot_act(self):
         page = text(self.maria.get("/work/items/D1"))
         shown = re.search(r'name="stamp" value="(\w+)"', page)[1]
@@ -353,6 +367,42 @@ class UnclearSlackTest(unittest.TestCase):
         self.assertNotIn("sending", self.team.saved())
         self.assertEqual(self.posts, 1)
 
+    def test_nothing_else_can_clear_the_hold(self):
+        do(self.maria, "D1", "approve", seen="0")
+        for act in ("later", "edit"):
+            self.assertIn("may already be", text(do(self.maria, "D1", act, seen="0", body="new")), act)
+        self.assertIn("sending", self.team.saved())
+        self.assertNotIn("edit", self.team.saved())
+
+    def test_only_the_first_answer_counts(self):
+        do(self.maria, "D1", "approve", seen="0")
+        self.age_claim()
+        do(self.maria, "D1", "retry")
+        page = text(do(self.team.person("Renee Walsh"), "D1", "posted"))
+        self.assertIn("already settled", page)
+        self.assertNotIn("Recorded as posted", page)
+
+    def test_slacks_own_failure_codes_are_unclear_too(self):
+        self.team.slack.opener = RecordingOpener(*[json.dumps({"ok": False, "error": "internal_error"})] * 4)
+        self.assertIn("may already be posted", text(do(self.maria, "D1", "approve", seen="0")))
+
+    def test_the_morning_brief_can_be_settled(self):
+        self.maria.get("/")
+        with self.maria.session_transaction() as sess:
+            token = sess["csrf"]
+        self.maria.post("/api/approve", json={"id": "digest", "act": "approve"}, headers={"X-Form-Token": token})
+        self.assertIn("morning brief may already be in Slack", text(self.maria.get("/work")))
+        self.team.app.extensions["store"].put_in(["work", DAY, "digest", "sending", "at"], "2026-03-12T07:00:00+00:00")
+        do(self.maria, "digest", "posted")
+        self.assertEqual(self.team.approval("digest")["act"], "approve")
+        self.assertNotIn("may already be in Slack", text(self.maria.get("/work")))
+
+    def test_a_scheduled_brief_is_not_repeated_after_an_unclear_answer(self):
+        machine = {"Authorization": "Bearer " + ENV["AUTOMATION_TOKEN"]}
+        self.assertEqual(self.maria.post("/api/v1/brief/send", json={}, headers=machine).status_code, 502)
+        self.assertEqual(self.maria.post("/api/v1/brief/send", json={}, headers=machine).get_json()["result"], "already-sent")
+        self.assertEqual(self.posts, 1)
+
     def test_it_was_not_posted(self):
         do(self.maria, "D1", "approve", seen="0")
         self.age_claim()
@@ -394,6 +444,16 @@ class AlertTest(unittest.TestCase):
         self.assertIn("Call &lt;Luis&gt; first", page)
         self.assertEqual(self.unread(self.renee), 0)  # opening the item reads it
         self.assertEqual(text(self.renee.get("/work/items/D1")).count("gave this to you"), 0)
+
+    def test_a_background_refresh_reads_nothing(self):
+        do(self.maria, "D1", "assign", to="renee@summit.example", note="CALL FIRST")
+        do(self.maria, "D1", "note", text="and bring the file")
+        self.renee.get("/work/items/D1", headers={"X-Live-Refresh": "1"})
+        self.assertEqual(self.unread(self.renee), 2)
+        self.assertIn("From Maria Alvarez", text(self.renee.get("/work")))  # the handoff outranks the later note
+        banner = text(self.renee.get("/work/items/D1")).split('class="ws-sheet')[0]
+        self.assertIn("CALL FIRST", banner)
+        self.assertIn("bring the file", banner)
 
     def test_the_giver_hears_back(self):
         do(self.maria, "D1", "assign", to="renee@summit.example")
@@ -449,7 +509,9 @@ class ToSendTest(unittest.TestCase):
     def test_undo_steps_back_one_at_a_time(self):
         do(self.maria, self.email, "approve", seen="0")
         do(self.maria, self.email, "sent")
-        do(self.maria, self.email, "undo")
+        self.assertIn("changed since", text(do(self.maria, self.email, "undo")))  # an old page can't skip a step
+        do(self.maria, self.email, "unsent")
+        self.assertIn("already back", text(do(self.maria, self.email, "unsent")))
         self.assertNotIn("sent", self.team.saved(self.email))
         self.assertIsNotNone(self.team.approval(self.email))
         do(self.maria, self.email, "undo")

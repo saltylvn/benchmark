@@ -5,8 +5,8 @@
   var root = function () { return document.getElementById('ws-root'); };
   var stale = document.querySelector('.ws-stale');
   var unsaved = document.querySelector('.ws-unsaved');
-  var dirty = null; // the form holding words nobody has saved yet
-  var held = null;  // the submit waiting for an answer about those words
+  var held = null; // a submit waiting for an answer about words typed in another form
+  var dropped = false; // the person chose to continue without them
   var leaving = false;
   var checking = false;
 
@@ -15,42 +15,41 @@
       var d = new Date(t.dateTime);
       if (!isNaN(d)) t.textContent = d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     });
-    dirty = document.querySelector('form[data-dirty]');
     // A page shown in answer to a form keeps the form's address. Reloading that would send it again.
     if (location.pathname + location.search !== root().dataset.here && /\/work\/items\/[^/]+\/./.test(location.pathname)) history.replaceState(null, '', root().dataset.here);
     if (navigator.clipboard) document.querySelectorAll('[data-copy-button]').forEach(function (b) { b.hidden = false; });
   }
 
+  // Forms holding words nobody has saved yet. Read from the page each time, so none is forgotten.
+  function unsavedForms() {
+    return Array.prototype.filter.call(document.querySelectorAll('form[data-guard]'), function (f) {
+      return f.hasAttribute('data-dirty') || Array.prototype.some.call(f.querySelectorAll('textarea, input[name=subject]'), function (x) { return x.value !== x.defaultValue; });
+    });
+  }
+
   // Never swap the page under someone who is typing, choosing, or has an editor open.
   function busy() {
     var a = document.activeElement;
-    return !!dirty || !!document.querySelector('details.ws-edit[open]') || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+    return unsavedForms().length > 0 || !!document.querySelector('details.ws-edit[open]') || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
   }
 
   function itemShown(node) { var form = node.querySelector('.ws-detail .ws-thread form'); return form ? form.getAttribute('action').split('?')[0] : ''; }
 
+  function twin(form, node) {
+    var path = form.getAttribute('action').split('?')[0];
+    return Array.prototype.find.call(node.querySelectorAll('form[data-guard]'), function (f) { return f.getAttribute('action').split('?')[0] === path; });
+  }
+
   // Swap in the latest page but keep what is being typed. The old draft version goes along with an
   // edit, so a teammate's newer words are still never overwritten unseen.
-  function keepTyping() {
-    var forms = {};
-    document.querySelectorAll('form[data-guard]').forEach(function (f) {
-      var fields = {};
-      f.querySelectorAll('textarea, input[name=subject], input[name=seen], select').forEach(function (x) { fields[x.name] = x.value; });
-      forms[f.dataset.guard] = { action: f.getAttribute('action'), fields: fields, open: !!f.closest('details[open]') };
-    });
-    var was = dirty && dirty.dataset.guard;
-    return function () {
-      var f = was && document.querySelector('form[data-guard="' + was + '"]');
-      if (!f || f.getAttribute('action') !== forms[was].action) return !was;
-      Object.keys(forms[was].fields).forEach(function (name) { if (f.elements[name]) f.elements[name].value = forms[was].fields[name]; });
-      if (forms[was].open) f.closest('details').open = true;
-      dirty = f;
-      return true;
-    };
+  function keepTyping(from, to) {
+    from.querySelectorAll('textarea, input[name=subject], input[name=seen], select').forEach(function (x) { if (to.elements[x.name]) to.elements[x.name].value = x.value; });
+    if (from.hasAttribute('data-dirty')) to.setAttribute('data-dirty', '');
+    if (from.closest('details[open]')) to.closest('details').open = true;
   }
 
   function refresh(asked) {
-    return fetch(location.href, { credentials: 'same-origin' }).then(function (res) {
+    return fetch(location.href, { credentials: 'same-origin', headers: { 'X-Live-Refresh': '1' } }).then(function (res) {
       if (!res.ok || res.redirected) { location.reload(); return; }
       return res.text().then(function (html) {
         var page = new DOMParser().parseFromString(html, 'text/html');
@@ -59,12 +58,13 @@
         if (!next || leaving) return;
         // Never put a different item under someone's finger: ask first.
         if (!asked && (busy() || itemShown(next) !== itemShown(root()))) { stale.hidden = false; return; }
-        var restore = keepTyping();
-        var typing = dirty && dirty.dataset.guard;
-        if (typing && !next.querySelector('form[data-guard="' + typing + '"]')) {
+        var typed = unsavedForms();
+        if (!typed.every(function (f) { return twin(f, next); })) {
           stale.querySelector('span').textContent = 'This item was finished by a teammate. Copy your words before you leave.';
+          stale.hidden = false;
           return;
         }
+        typed.forEach(function (f) { keepTyping(f, twin(f, next)); });
         var active = document.activeElement;
         var href = active && active.getAttribute('href');
         var id = active && active.id;
@@ -72,7 +72,6 @@
         stale.hidden = true;
         document.title = title;
         dress();
-        restore();
         var again = (id && document.getElementById(id)) || (href && document.querySelector('a[href="' + CSS.escape(href) + '"]'));
         if (again) again.focus({ preventScroll: true });
       });
@@ -92,21 +91,16 @@
     }).catch(function () { /* offline: try again next time */ }).then(function () { checking = false; });
   }
 
-  document.addEventListener('input', function (e) {
-    var form = e.target.closest('[data-guard]');
-    if (!form || e.target.tagName === 'SELECT') return;
-    var typed = Array.prototype.some.call(form.querySelectorAll('textarea, input[name=subject]'), function (x) { return x.value !== x.defaultValue; });
-    if (typed) dirty = form; else if (dirty === form) dirty = null;
-  });
   document.addEventListener('change', function (e) {
     if (e.target.matches('[data-autosubmit]')) e.target.form.requestSubmit();
   });
   document.addEventListener('submit', function (e) {
     if (leaving) { e.preventDefault(); return; } // a double tap sends once
-    if (dirty && dirty !== e.target && dirty.isConnected) {
+    var others = unsavedForms().filter(function (f) { return f !== e.target; });
+    if (others.length && !dropped) {
       e.preventDefault();
-      held = { form: e.target, button: e.submitter };
-      document.getElementById('ws-unsaved-text').textContent = 'You typed ' + dirty.dataset.guard + ' that is not saved.';
+      held = { form: e.target, button: e.submitter, first: others[0] };
+      document.getElementById('ws-unsaved-text').textContent = 'You typed ' + others.map(function (f) { return f.dataset.guard; }).join(' and ') + ' that is not saved.';
       unsaved.hidden = false;
       unsaved.querySelector('[data-keep]').focus();
       return;
@@ -116,7 +110,7 @@
     if (b) setTimeout(function () { b.disabled = true; }, 0);
   });
   window.addEventListener('pageshow', function (e) { if (e.persisted) location.reload(); });
-  window.addEventListener('beforeunload', function (e) { if (dirty && !leaving) e.preventDefault(); });
+  window.addEventListener('beforeunload', function (e) { if (unsavedForms().length && !leaving) e.preventDefault(); });
   document.addEventListener('click', function (e) {
     var copy = e.target.closest('[data-copy-button]');
     if (copy) navigator.clipboard.writeText(document.querySelector('[data-copy]').textContent).then(function () { copy.textContent = 'Copied'; }, function () { copy.textContent = 'Select the text to copy it'; });
@@ -124,15 +118,15 @@
   stale.querySelector('button').addEventListener('click', function () { refresh(true); });
   unsaved.querySelector('[data-keep]').addEventListener('click', function () {
     unsaved.hidden = true;
-    var details = dirty.closest('details');
+    var details = held.first.closest('details');
     if (details) details.open = true;
-    var field = dirty.querySelector('textarea');
+    var field = held.first.querySelector('textarea');
     field.scrollIntoView({ block: 'center' });
     field.focus();
   });
   unsaved.querySelector('[data-drop]').addEventListener('click', function () {
     unsaved.hidden = true;
-    dirty = null;
+    dropped = true;
     held.form.requestSubmit(held.button);
   });
   unsaved.addEventListener('keydown', function (e) { if (e.key === 'Escape') unsaved.querySelector('[data-keep]').click(); });

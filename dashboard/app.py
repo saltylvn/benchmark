@@ -196,7 +196,7 @@ def create_app(
                 return None
         return user
 
-    SLACK_UNSURE = "Slack gave no clear answer, so this may already be posted. Check the channel, then open the item in the workspace to say what you found."
+    SLACK_UNSURE = "Slack gave no clear answer, so this may already be posted. Check the channel, then open the team workspace to say what you found."
     CHANGED = "This item changed since you opened the page, so nothing was approved. Reload and read it again."
     SLACK_FAILED = "Slack did not accept the message. A teammate can see why in the Slack log."
 
@@ -358,6 +358,8 @@ def create_app(
             if done and done["act"] in ("approve", act):
                 return done, 200
             work = workspace.items()
+            if work.get(item_id, {}).get("sending"):
+                return {"error": SLACK_UNSURE}, 409
             editor = unseen_edit_by(item_id, work, seen) if act == "approve" else None
             if editor:
                 return {"error": f"{editor} changed this draft. Read the new version, then approve it."}, 409
@@ -397,7 +399,7 @@ def create_app(
         with posting:
             claim = workspace.items().get(item["id"], {}).get("sending")
             if not claim:
-                return
+                raise WorkError("A teammate already settled this. This is where it stands now.")
             if datetime.now(timezone.utc) - datetime.fromisoformat(claim["at"]) < timedelta(seconds=30):
                 raise WorkError("This may still be posting. Check Slack again in half a minute.")
             if not posted:
@@ -414,8 +416,8 @@ def create_app(
         workspace = workspace_for(user)
         with posting:
             record = approvals_for(workspace.day, user).get(item["id"])
-            if not record or record["act"] != "approve":
-                return
+            if not record or record["act"] != "approve" or workspace.items().get(item["id"], {}).get("sent"):
+                raise WorkError("This changed since you opened the page. This is where it stands now.")
             if record.get("detail", "").startswith(POSTED):
                 raise WorkError("This is already in Slack, so it can't be undone here.")
             if user["provider"] == "demo":
@@ -515,6 +517,10 @@ def create_app(
                 return jsonify({"result": "already-sent", "date": day})
             result = send_brief(connector, build_brief(snap, load_json(Path(assumptions_path))))
             if result["result"] == "error":
+                if result.get("unsure"):
+                    # It may be in the channel already, so a scheduled retry must not post it again. "force" still can.
+                    store.set("briefSent", sent_on)
+                    return jsonify({"result": "error", "detail": "Slack gave no clear answer, so the brief may already be posted. Check the channel, and use force to send it again."}), 502
                 return jsonify({"result": "error", "detail": SLACK_FAILED}), 502
             if result["result"] == "sent":
                 store.set("briefSent", sent_on)

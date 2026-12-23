@@ -52,6 +52,7 @@ To run the database tests locally, set `TEST_DATABASE_URL` to an empty test data
 ## Not doing
 
 - Real job data. The list still comes from the sample builder until an import exists.
+- Carrying holds and the To send list from one sample day to the next. The sample list starts fresh each day it is exported.
 - Several companies in one deployment, or more than one server worker.
 - Sending email or changing calendars.
 - Email, phone or Slack notifications. Alerts show inside the app and on its browser tab.

@@ -26,7 +26,7 @@ flowchart LR
 | --- | --- |
 | `GET /api/v1/morning` | Today's summary: job counts, blocked and waiting items, estimated minutes drafted, since-yesterday counts, every waiting item, and the brief text. Approved items drop out. |
 | `GET /api/v1/queue?owner=renee&level=blocked` | The queue, filtered by PM and/or level. |
-| `POST /api/v1/brief/send` `{"force": false}` | Posts the team brief to Slack **once per day** (safe to retry). The day is the server's local day: UTC on Render unless you set `TZ`, for example `TZ=America/Denver`. It's a dry run until `SLACK_SEND_ENABLED=1`. Emits `brief.sent`. |
+| `POST /api/v1/brief/send` `{"force": false}` | Posts the team brief to Slack **once per day** (safe to retry; after an unclear answer from Slack it holds back until you send `force`). The day is the server's local day: UTC on Render unless you set `TZ`, for example `TZ=America/Denver`. It's a dry run until `SLACK_SEND_ENABLED=1`. Emits `brief.sent`. |
 | `POST /api/v1/approvals` `{"id":"D6","act":"approve","by":{"name":"Renee Walsh","email":"renee@…"}}` | Records an approval or skip by a named person. The email must pass `ALLOWED_EMAILS` / `ALLOWED_EMAIL_DOMAINS`. Uses the same code path as the app (and the same Slack locks). Emits `approval.recorded`. Approving is final: repeating it returns the first approval with `200`, posts nothing and emits nothing. Send back the `draftVersion` and `stamp` from the queue to prove which words were read. |
 
 ```bash

@@ -7,6 +7,13 @@
 {% if isPm %}
 <form class="ws-hello" method="post" action="{{ url_for('work_covers') }}"><input type="hidden" name="csrf" value="{{ form_token }}"><input type="hidden" name="back" value="work"><p>Are you the {{ user.name }} who runs jobs here? Say yes to see that work as yours.</p><button class="ws-btn primary" name="pm" value="{{ isPm }}">Yes, show my jobs</button><button class="ws-btn" name="pm" value="">No</button></form>
 {% endif %}
+{% if brief_unsure %}
+<div class="ws-unsure"><p><b>The morning brief may already be in Slack.</b> {{ brief_unsure.by }} approved it {{ brief_unsure.at|when }}, and Slack gave no clear answer. Look in the channel first.</p>
+{% if me.canApprove %}<div class="ws-actions">
+  <form method="post" action="{{ url_for('work_act', item_id='digest', act='posted') }}">{{ page_token(form_token, '') }}<button class="ws-btn">It's in Slack</button></form>
+  <form method="post" action="{{ url_for('work_act', item_id='digest', act='retry') }}">{{ page_token(form_token, '') }}<button class="ws-btn">It's not there, let me retry</button></form>
+</div>{% endif %}</div>
+{% endif %}
 <div class="ws-split {{ 'is-picked' if picked }}">
   <div class="ws-list">
     <form class="ws-find" method="get" action="{{ url_for('work') }}" role="search">
@@ -33,7 +40,7 @@
         <li><a href="{{ url_for('work_item', item_id=i.id, view=f.view, state=f.state, q=f.q or none) }}"{% if item and i.id == item.id %} aria-current="true"{% endif %}>
           <span class="ws-row-title">{{ i.title }}</span>
           {% if i.dueLabel %}<span class="ws-due {{ 'hot' if i.dueLabel in ('Overdue', 'Today') }}">{{ i.dueLabel }}</span>{% endif %}
-          <span class="ws-row-sub">{% if fresh[i.id] %}<b class="ws-new">{{ 'From ' ~ fresh[i.id].by if fresh[i.id].toMe else 'New' }}</b> {% endif %}{{ i.jobName or 'Whole team' }}, {{ i.holderName }}{% if i.edited %}, edited{% endif %}{% if i.notes %}, {{ i.notes }} note{{ '' if i.notes == 1 else 's' }}{% endif %}</span>
+          <span class="ws-row-sub">{% if fresh[i.id] %}<b class="ws-new">{% set given = fresh[i.id]|selectattr('toMe')|first %}{{ 'From ' ~ given.by if given else 'New' }}</b> {% endif %}{{ i.jobName or 'Whole team' }}, {{ i.holderName }}{% if i.edited %}, edited{% endif %}{% if i.notes %}, {{ i.notes }} note{{ '' if i.notes == 1 else 's' }}{% endif %}</span>
         </a></li>
         {% endfor %}
       </ul>
@@ -61,7 +68,9 @@
       <span>{{ item.kindLabel }}</span>
       {% if item.dueLabel %}<span class="{{ 'hot' if item.dueLabel in ('Overdue', 'Today') }}">{{ 'Overdue' if item.dueLabel == 'Overdue' else 'Due ' ~ (item.dueLabel|lower if item.dueLabel in ('Today', 'Tomorrow') else item.dueLabel) }}</span>{% endif %}
     </p>
-    {% if alert %}<div class="ws-alert"><p><b>{{ alert.by }}</b> {{ 'gave this to you' if alert.toMe else acts[alert.act] ~ (' ' ~ alert.text if alert.act == 'assigned' else '') }}, {{ alert.at|when }}</p>{% if alert.note or alert.act == 'note' %}<blockquote>{{ alert.note or alert.text }}</blockquote>{% endif %}</div>{% endif %}
+    {% if leftover %}<div class="ws-unsure"><label>What you typed was not saved. Copy it if you still need it.<textarea rows="4" readonly>
+{{ leftover }}</textarea></label></div>{% endif %}
+    {% for alert in alerts_here|reverse %}<div class="ws-alert"><p><b>{{ alert.by }}</b> {{ 'gave this to you' if alert.toMe else acts[alert.act] ~ (' ' ~ alert.text if alert.act == 'assigned' else '') }}, {{ alert.at|when }}</p>{% if alert.note or alert.act == 'note' %}<blockquote>{{ alert.note or alert.text }}</blockquote>{% endif %}</div>{% endfor %}
     {% if item.why %}<p class="ws-why">{{ item.why }}</p>{% endif %}
 
     {% if item.body %}
@@ -134,7 +143,7 @@
       </form>
     {% endif %}
 
-    {% if item.canUndo and (me.canApprove or item.sent) %}<form method="post" action="{{ url_for('work_act', item_id=item.id, act='undo', **q) }}">{{ page_token(form_token, stamp) }}<button id="undo" class="ws-link">{{ 'It was not sent after all' if item.sent else 'Undo this' if item.kind == 'heads-up' else 'Undo the approval' }}</button></form>{% endif %}
+    {% if item.canUndo and (me.canApprove or item.sent) %}<form method="post" action="{{ url_for('work_act', item_id=item.id, act='unsent' if item.sent else 'undo', **q) }}">{{ page_token(form_token, stamp) }}<button id="undo" class="ws-link">{{ 'It was not sent after all' if item.sent else 'Undo this' if item.kind == 'heads-up' else 'Undo the approval' }}</button></form>{% endif %}
 
     <div class="ws-thread">
       <h2>Notes and history</h2>

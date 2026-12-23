@@ -49,6 +49,7 @@
 .ws-flash a { color: inherit; }
 .ws-hello { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 0 0 18px; } .ws-hello p { margin: 0 8px 0 0; }
 .ws-new { color: var(--accent); }
+textarea[readonly] { background: transparent !important; }
 .ws-alert { margin: 16px 0 0; padding: 12px 16px; border-radius: 8px; background: var(--accent-bg); } .ws-alert p { margin: 0; } .ws-alert blockquote { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ws-unsure { margin: 18px 0 0; padding: 14px 16px; border-radius: 8px; background: var(--warn-bg); } .ws-unsure p { margin: 0; max-width: 62ch; }
 .ws-panel .ws-btn { margin-top: 10px; }

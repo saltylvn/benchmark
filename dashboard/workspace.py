@@ -46,6 +46,10 @@ class WorkError(ValueError):
 class EditClash(WorkError):
     """Someone else saved first. The page keeps what this person typed."""
 
+    def __init__(self, by: str):
+        super().__init__(f"{by} changed this draft while you were editing. Yours is not saved yet. Theirs is shown first and yours is in the editor below.")
+        self.by = by
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -280,10 +284,12 @@ class Workspace:
         def change(data: dict[str, Any]) -> None:
             if data.get("approvals", {}).get(self.day, {}).get(item["id"], {}).get("act") == "approve":
                 raise WorkError("This draft is already approved, so it can't change.")
+            if data.get("work", {}).get(self.day, {}).get(item["id"], {}).get("sending"):
+                raise WorkError("This may already be in Slack, so its words can't change until someone checks.")
             before = data.get("work", {}).get(self.day, {}).get(item["id"], {}).get("edit") or {}
             version = before.get("version", 0)
             if version != seen:
-                raise EditClash(f"{before.get('by', 'A teammate')} changed this draft while you were editing. Yours is not saved yet. Theirs is shown first and yours is in the editor below.")
+                raise EditClash(before.get("by", "A teammate"))
             if original and before.get("body") is None:
                 return  # nothing changed
             entry = self._log(data, item, who, "restored" if original else "edited")
@@ -332,8 +338,9 @@ class Workspace:
 
     def unmark_sent(self, item: dict[str, Any], who: str) -> None:
         def change(data: dict[str, Any]) -> None:
-            if self._entry(data, item["id"]).pop("sent", None):
-                self._log(data, item, who, "unsent")
+            if not self._entry(data, item["id"]).pop("sent", None):
+                raise WorkError("This is already back in To send.")
+            self._log(data, item, who, "unsent")
 
         self.store.transact(change)
 

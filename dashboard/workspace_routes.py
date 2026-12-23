@@ -155,7 +155,7 @@ def register(app: Flask, s: Services) -> None:
         fresh = {}
         for a in alerts:
             if a["unread"] and a["day"] == workspace.day:
-                fresh.setdefault(a["itemId"], a)
+                fresh.setdefault(a["itemId"], []).append(a)
         # A teammate named like one of the project managers is almost always that person.
         same_name = next((pm for pm, name in pms.items() if name.lower() == user["name"].lower() and not runs[pm]), None)
         people = {k: [m.get("name"), m.get("role"), m.get("covers")] for k, m in members.items()}
@@ -216,16 +216,16 @@ def register(app: Flask, s: Services) -> None:
             abort(404)
         return item
 
-    def queue_page(item_id: str | None = None, typed: dict[str, str] | None = None) -> str:
+    def queue_page(item_id: str | None = None, typed: dict[str, str] | None = None, leftover: str = "") -> str:
         c = scene()
         f = filters(c)
         shown = pick(c["items"], c["me"], f["view"], f["state"], f["q"])
         item = find(c, item_id) if item_id else shown[0] if shown else None
-        alert = c["fresh"].get(item_id)
-        if alert:
-            opened = sum(1 for a in c["alerts"] if a["unread"] and a["itemId"] == item_id and a["day"] == c["workspace"].day)
+        alerts_here = c["fresh"].get(item_id, [])
+        # A page that refreshed itself in the background has not been read by anyone.
+        if alerts_here and "X-Live-Refresh" not in request.headers:
             c["workspace"].mark_read(c["me"]["name"], item_id, c["me"]["covers"])
-            c["unread"] -= opened
+            c["unread"] -= len(alerts_here)
             del c["fresh"][item_id]
         # A search that finds nothing here says where the match is instead of looking empty.
         elsewhere = [(k, n) for k in STATES if (n := len(pick(c["items"], c["me"], "all", k, f["q"])))] if f["q"] and not shown else []
@@ -239,7 +239,9 @@ def register(app: Flask, s: Services) -> None:
             shown=shown,
             item=item,
             picked=bool(item_id),
-            alert=alert,
+            alerts_here=alerts_here,
+            leftover=leftover,
+            brief_unsure=c["workspace"].items().get("digest", {}).get("sending"),
             elsewhere=elsewhere,
             typed=typed,
             stamp=stamp(next(i for i in c["t"]["queue"] if i["id"] == item["id"]), c["workspace"].day) if item else "",
@@ -259,10 +261,23 @@ def register(app: Flask, s: Services) -> None:
     def work_item(item_id: str):
         return queue_page(item_id)
 
+    def settle_brief(c: dict[str, Any], posted: bool):
+        """The brief is approved on the Overview page, so it has no item page of its own."""
+        try:
+            if not c["me"]["canApprove"]:
+                raise WorkError("Only someone who can approve can settle this.")
+            s.settle({"id": "digest", "title": "Morning brief", "owner": None}, c["user"], posted)
+            flash("Recorded as posted." if posted else "You can approve the morning brief again.", "sent")
+        except WorkError as error:
+            flash(str(error), "error")
+        return redirect(url_for("work"))
+
     @app.post("/work/items/<item_id>/<act>")
     @signed_in
     def work_act(item_id: str, act: str):
         c = scene()
+        if item_id == "digest" and act in ("posted", "retry"):
+            return settle_brief(c, act == "posted")
         f, item, form = filters(c), find(c, item_id), request.form
         workspace, who = c["workspace"], c["me"]["name"]
         # Write against the Coordinator's own draft, not the edited copy on screen.
@@ -313,11 +328,11 @@ def register(app: Flask, s: Services) -> None:
                     raise WorkError("Only an approved email or invoice can be marked sent.")
                 workspace.mark_sent(source, who)
                 done = f"Marked sent: {item['title']}"
+            elif act == "unsent":
+                workspace.unmark_sent(source, who)
+                done = "Back in To send."
             elif act == "undo":
-                if item["state"] == "done" and item["sent"]:
-                    workspace.unmark_sent(source, who)
-                    done = "Back in To send."
-                elif not c["me"]["canApprove"]:
+                if not c["me"]["canApprove"]:
                     raise WorkError("Only someone who can approve can take an approval back.")
                 else:
                     s.undo_approval(source, c["user"])
@@ -340,10 +355,16 @@ def register(app: Flask, s: Services) -> None:
             else:
                 abort(404)
         except EditClash as error:
+            if act == "restore":
+                flash(f"{error.by} changed this draft since you opened it, so nothing was put back.", "error")
+                return redirect(url_for("work_item", item_id=item_id, **f))
             flash(str(error), "error")
             return queue_page(item_id, {"subject": form.get("subject", ""), "body": form.get("body", "")}), 409
         except WorkError as error:
             flash(str(error), "error")
+            words = form.get({"edit": "body", "note": "text", "assign": "note"}.get(act, ""), "").strip()
+            if words:
+                return queue_page(item_id, leftover=words), 409
         else:
             if done:
                 flash(done, "sent")

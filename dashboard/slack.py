@@ -189,7 +189,8 @@ class SlackConnector:
         data = self._open_json(request)
         if not data.get("ok"):
             code = str(data.get("error", "unknown_error"))
-            raise SlackError(f"Slack {method} failed: {code}", code=code)
+            # Slack says a message may still have gone out after these two.
+            raise SlackError(f"Slack {method} failed: {code}", code=code, unsure=code in ("internal_error", "fatal_error"))
         return data
 
     def _webhook(self, payload: dict[str, Any]) -> None:
