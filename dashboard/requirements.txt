@@ -6,4 +6,4 @@ psycopg[binary]>=3.3,<4
 # Reads and writes the job spreadsheet (/work/import).
 openpyxl>=3.1.5,<4
 # Time zone data, for hosts that ship without it.
-tzdata>=2026.1
+tzdata>=2026.6
