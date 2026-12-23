@@ -222,7 +222,7 @@ class ApproveOnceTest(unittest.TestCase):
             def __call__(self, request, timeout=None):
                 response = super().__call__(request, timeout)
                 if len(posts(self)) == 1:
-                    raise urllib.error.URLError("down")
+                    raise urllib.error.URLError(ConnectionRefusedError("down"))
                 return response
 
         _, client, slack = make(send=True, slack_opener=FlakySlack())

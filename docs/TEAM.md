@@ -6,18 +6,30 @@ Sign in and you land on `/work`. The Coordinator still decides what is on the li
 
 | Page | What it is for |
 | --- | --- |
-| **Work** | The shared list, filtered to your items or the whole team. Open one to read the draft, edit it, hand it to someone, add a note, approve it or move it to later. |
-| **Jobs** | Every job, worst first. Each job page has its open items, next two weeks, milestones and contacts. |
+| **Work** | The shared list, filtered to your items or the whole team. Open one to read the draft, edit it, hand it to someone with a note, approve it or move it to later. Search covers drafts and notes too. |
+| **Jobs** | Every job, worst first. Each job page has its open items, what has happened so far, the next two weeks, milestones and contacts. |
 | **People** | Each PM's load, who can sign in, and what each person may do. |
-| **Activity** | Every approval, edit, handoff and note, with who and when. |
+| **Activity** | What is new for you, then every approval, edit, handoff and note, with who and when. |
 
-Open pages check for changes every 15 seconds. If you are typing, the page waits and offers a **Show the latest** button instead.
+Open pages check for changes every 15 seconds. If you are typing, or the item on screen would change, the page waits and offers a **Show the latest** button instead. That button keeps what you typed.
+
+## How people hear about work
+
+When someone hands you an item, the count beside **Activity** goes up, the browser tab shows it, and the item is marked in your list with who sent it. Opening the item shows their note and clears the alert. You also hear when a teammate notes, approves, moves or sends something you hold or have worked on, so whoever handed it over knows it was dealt with.
+
+A person who shares a project manager's name is asked on their first visit whether they are that person. Until someone says yes, work under that name is marked "hasn't signed in".
+
+## From approved to sent
+
+Benchmark does not send email. An approved email or invoice moves to **To send** and stays in its holder's count until someone presses **Mark as sent**. An approval can be undone until the message is in Slack or marked sent, and "sent" can be taken back too.
 
 ## The rules it keeps
 
-- **You approve the words you read.** If a teammate edits a draft after you opened it, your approval is refused until you see the new version. The Overview page and the automation API follow the same rule.
+- **You approve the words you read.** If a teammate edits a draft after you opened it, or the list was updated and that item is now something else, your approval is refused until you see the new version. The Overview page and the automation API follow the same rule.
 - **Amounts are locked.** Invoices and draw requests can't be reworded, because code computes the amount.
-- **Approvals are final.** A second approval changes nothing and posts nothing. Items moved to later can be reopened.
+- **Nothing posts twice.** A second approval changes nothing. If Slack gives no clear answer, the item is held until someone looks in the channel and says whether the message is there.
+- **A message in Slack is final.** Everything else can be undone by someone who can approve.
+- **Unsaved words are never dropped quietly.** Pressing another button while an edit or note is unsaved asks first. If two people edit one draft, the second keeps their words in the editor, with the first person's version shown above.
 - **Email still leaves from your own mailbox.** After approval, **Open in my mail app** fills in the message. Benchmark does not send it.
 
 ## Set who can approve
@@ -42,4 +54,4 @@ To run the database tests locally, set `TEST_DATABASE_URL` to an empty test data
 - Real job data. The list still comes from the sample builder until an import exists.
 - Several companies in one deployment, or more than one server worker.
 - Sending email or changing calendars.
-- Email or push notifications for handoffs and notes.
+- Email, phone or Slack notifications. Alerts show inside the app and on its browser tab.
