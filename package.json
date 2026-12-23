@@ -15,6 +15,7 @@
     "demo:all": "tsx src/cli.ts all",
     "demo:live": "tsx src/cli.ts thursday --live",
     "build:web": "esbuild web/main.ts --bundle --minify --format=esm --target=es2022 --outfile=demo/app.js",
+    "build:sweep": "esbuild src/export/sweep.ts --bundle --platform=node --format=esm --target=node20 --define:RUN_AS_SCRIPT=true --banner:js=\"// Built from src/export/sweep.ts by npm run build:sweep. Do not edit.\" --outfile=dashboard/sweep.mjs",
     "preview": "npm run build:web && node scripts/preview.mjs",
     "test": "tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json",

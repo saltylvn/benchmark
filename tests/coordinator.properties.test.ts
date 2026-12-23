@@ -150,11 +150,11 @@ describe("coordinator invariants over 300 random portfolios", () => {
     });
   });
 
-  it("flags every same-day double booking exactly once", () => {
+  it("flags every upcoming day a sub is booked on two jobs exactly once", () => {
     eachSeed((p) => {
-      const groups = new Map<string, number>();
-      for (const b of p.bookings) groups.set(`${b.subId}|${b.date}`, (groups.get(`${b.subId}|${b.date}`) ?? 0) + 1);
-      const expected = [...groups.values()].filter((n) => n > 1).length;
+      const groups = new Map<string, Set<string>>();
+      for (const b of p.bookings.filter((x) => x.date >= p.today)) groups.set(`${b.subId}|${b.date}`, (groups.get(`${b.subId}|${b.date}`) ?? new Set()).add(b.jobId));
+      const expected = [...groups.values()].filter((jobs) => jobs.size > 1).length;
       assert.equal(sweepPortfolio(p).risks.filter((r) => r.kind === "double-booking").length, expected);
     });
   });

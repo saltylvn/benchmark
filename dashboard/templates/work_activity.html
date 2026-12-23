@@ -6,7 +6,7 @@
 <h1>Activity</h1>
 {% if events %}
 <ol class="ws-feed">
-  {% for e in events %}{% call event(e, acts, true) %}<p>{% if e.itemId in titles and e.day == t.today %}<a href="{{ url_for('work_item', item_id=e.itemId, view='all') }}">{{ titles[e.itemId] }}</a>{% else %}{{ e.title }}{% endif %}</p>{% endcall %}{% endfor %}
+  {% for e in events %}{% call event(e, acts, true) %}<p>{% if e.itemId in titles and e.day == day %}<a href="{{ url_for('work_item', item_id=e.itemId, view='all') }}">{{ titles[e.itemId] }}</a>{% else %}{{ e.title }}{% endif %}</p>{% endcall %}{% endfor %}
 </ol>
 {% else %}
 <div class="ws-empty"><p>Approvals, edits, handoffs and notes show up here as people work.</p><a href="{{ url_for('work', view='all') }}">Open the team's work</a></div>

@@ -353,7 +353,7 @@
         <p class="eyebrow">On demand · one request</p>
         <h3>Supervisor and specialists</h3>
         <ol class="mini"><li>Intake reads the calendar and inbox</li><li>Job lookup pulls facts and do-not-promise lines</li><li>Scheduling proposes a day</li><li>The checklist scores it and can reject it</li><li>Compliance turns it into drafts</li><li>Briefing writes the call card</li></ol>
-        <p class="small muted"><code>src/orchestrator/supervisor.ts</code> · the 08:47 request below</p>
+        <p class="small muted"><code>src/orchestrator/supervisor.ts</code>{{ '' if t.imported else ' · the 08:47 request below' }}</p>
       </div>
       <div class="arrow" aria-hidden="true">→</div>
       <div class="layer you">
@@ -363,7 +363,7 @@
       </div>
     </div>
   </section>
-  {% include "_hood.html" %}
+  {% if not t.imported %}{% include "_hood.html" %}{% endif %}
 </div>
 </main>
 

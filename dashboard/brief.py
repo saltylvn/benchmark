@@ -13,23 +13,28 @@ still wait for a person to approve them.
 from __future__ import annotations
 
 import argparse
+import logging
+import os
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 
-from .insights import DEFAULT_ASSUMPTIONS, DEFAULT_SNAPSHOT, load_json, load_snapshot
+from .insights import DEFAULT_ASSUMPTIONS, DEFAULT_SNAPSHOT, SnapshotError, load_json, load_snapshot
 from .portfolio import build_team_view, first
 from .slack import SlackConfig, SlackConnector
+from .store import DEFAULT_STATE_DIR, StoreError, open_store
 
 MAX_ITEMS = 6
+log = logging.getLogger(__name__)
 
 
-def build_brief(snapshot: dict[str, Any], assumptions: dict[str, Any], person: str | None = None) -> str:
+def build_brief(snapshot: dict[str, Any], assumptions: dict[str, Any], person: str | None = None, done: Collection[str] = ()) -> str:
+    """``done`` holds the ids of items someone already decided on, which the brief leaves out."""
     t = build_team_view(snapshot, assumptions)
-    queue = [i for i in t["queue"] if person in (None, i["owner"])]
+    queue = [i for i in t["queue"] if person in (None, i["owner"]) and i["id"] not in done]
     blocked = [i for i in queue if i["level"] == "blocked"]
     name = t["people"][person]["name"] if person else None
     jobs = [c for col in t["board"] for c in col["jobs"] if person in (None, c["pm"])]
@@ -99,8 +104,9 @@ def start_scheduler(
     assumptions_path: Path = DEFAULT_ASSUMPTIONS,
     now: Callable[[], datetime] = datetime.now,
     sleep: Callable[[float], None] = time.sleep,
+    text: Callable[[], str] | None = None,
 ) -> threading.Thread:
-    """Post the team brief once a day at ``at`` (HH:MM, local time)."""
+    """Post the team brief once a day at ``at`` (HH:MM, local time). ``text`` writes it; the default reads the sample."""
     hour, minute = (int(x) for x in at.split(":"))
     state = {"last": None}
 
@@ -108,8 +114,8 @@ def start_scheduler(
         current = now()
         if (current.hour, current.minute) >= (hour, minute) and state["last"] != current.date():
             state["last"] = current.date()
-            text = build_brief(load_snapshot(snapshot_path), load_json(assumptions_path))
-            send_brief(connector, text, label=f"Morning brief {current:%a %b %d}")
+            brief = text() if text else build_brief(load_snapshot(snapshot_path), load_json(assumptions_path))
+            send_brief(connector, brief, label=f"Morning brief {current:%a %b %d}")
             return True
         return False
 
@@ -119,7 +125,12 @@ def start_scheduler(
         if (start.hour, start.minute) > (hour, minute):
             state["last"] = start.date()
         while True:
-            tick()
+            try:
+                tick()
+            except (SnapshotError, StoreError) as error:
+                # Nothing was posted. Try again shortly instead of losing the brief for good.
+                log.warning("The morning brief could not be written: %s", error)
+                state["last"] = None
             sleep(30)
 
     thread = threading.Thread(target=loop, name="morning-brief", daemon=True)
@@ -130,13 +141,19 @@ def start_scheduler(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Print or send the Benchmark morning brief.")
-    parser.add_argument("--for", dest="person", help="PM id, e.g. maria")
+    parser.add_argument("--for", dest="person", help="PM id: maria in the sample, p-first-last for imported jobs")
     parser.add_argument("--send", action="store_true", help="post to Slack (needs SLACK_SEND_ENABLED=1)")
     args = parser.parse_args(argv)
     from .__main__ import load_dotenv
 
     load_dotenv(Path.cwd() / ".env")
-    text = build_brief(load_snapshot(DEFAULT_SNAPSHOT), load_json(DEFAULT_ASSUMPTIONS), args.person)
+    from .company import team_snapshot, work_day
+    from .workspace import current_approvals
+
+    store = open_store(dict(os.environ), os.environ.get("DASHBOARD_STATE_DIR") or DEFAULT_STATE_DIR)
+    snap = team_snapshot(load_snapshot(DEFAULT_SNAPSHOT), store, datetime.now)
+    done = current_approvals(store.get("approvals", {}).get(work_day(snap), {}), snap["portfolio"]["sweep"]["today"]) if snap.get("imported") else {}
+    text = build_brief(snap, load_json(DEFAULT_ASSUMPTIONS), args.person, done)
     print(text)
     if args.send:
         result = send_brief(SlackConnector(SlackConfig.from_env()), text)

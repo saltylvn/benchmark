@@ -12,7 +12,7 @@ import json
 import secrets
 import threading
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from .auth import _split
@@ -29,6 +29,8 @@ ROLE_NOTE = {
     "member": "Assigns, edits drafts and adds notes, but cannot approve",
 }
 KEEP_DAYS = 14
+LIVE_DAY = "live"  # where teamwork on imported jobs is kept, because it carries on from day to day
+APPROVAL_DAYS = 7
 KEEP_ITEM_LOG = 60
 KEEP_ACTIVITY = 300
 MAX_NOTE = 1000
@@ -58,6 +60,23 @@ def role_of(email: str, env: dict[str, str], members: dict[str, Any]) -> str:
     if admins:
         return role if role in ("approver", "member") else "member"
     return "approver"
+
+
+def current_approvals(records: dict[str, Any], today: str) -> dict[str, Any]:
+    """The decisions that still stand on ``today``, for imported jobs whose list runs from day to day.
+
+    "Later" and the morning brief last one day. An approval lasts a week: if the spreadsheet
+    still shows the problem after that, someone should look again. An approved amount stays
+    approved, so the same money is never asked for twice.
+    """
+    week_ago = (date.fromisoformat(today) - timedelta(days=APPROVAL_DAYS)).isoformat()
+
+    def stands(item_id: str, r: dict[str, Any]) -> bool:
+        if r["act"] == "skip" or item_id == "digest":
+            return r.get("on") == today
+        return bool(r.get("lasts")) or r.get("on", "") > week_ago
+
+    return {k: r for k, r in records.items() if stands(k, r)}
 
 
 def editable(item: dict[str, Any]) -> bool:
@@ -137,9 +156,14 @@ def fingerprint(*parts: Any) -> str:
 class Workspace:
     """Writes one person's actions on one day's items."""
 
-    def __init__(self, store: JsonStore, day: str):
+    def __init__(self, store: JsonStore, day: str, today: str | None = None):
         self.store = store
         self.day = day
+        self.today = today or day
+
+    def _standing(self, data: dict[str, Any]) -> dict[str, Any]:
+        records = data.get("approvals", {}).get(self.day, {})
+        return current_approvals(records, self.today) if self.day == LIVE_DAY else records
 
     def items(self) -> dict[str, Any]:
         return self.store.get("work", {}).get(self.day, {})
@@ -201,7 +225,7 @@ class Workspace:
         original = body == item["body"] and (not subject or subject == item["subject"])
 
         def change(data: dict[str, Any]) -> None:
-            if data.get("approvals", {}).get(self.day, {}).get(item["id"], {}).get("act") == "approve":
+            if self._standing(data).get(item["id"], {}).get("act") == "approve":
                 raise WorkError("This draft is already approved, so it can't change.")
             before = data.get("work", {}).get(self.day, {}).get(item["id"], {}).get("edit") or {}
             version = before.get("version", 0)

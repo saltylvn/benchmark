@@ -2357,7 +2357,8 @@
           "slackChannel": "#job-j1019",
           "permit": {
             "id": "PC-2025-0533",
-            "expires": "2026-03-25"
+            "expires": "2026-03-25",
+            "officeEmail": "permits@county.example"
           },
           "closing": "2026-05-29",
           "milestones": [

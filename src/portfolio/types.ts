@@ -41,9 +41,11 @@ export interface Job {
   contract: number;
   /** PM hours this week, from the job's schedule. */
   hoursThisWeek: number;
+  /** Empty when an imported job has no date yet. The check then skips it rather than guess. */
   lastClientUpdate: string;
   milestones: Milestone[];
-  permit?: { id: string; expires: string };
+  /** `officeEmail` is where an extension request goes. */
+  permit?: { id: string; expires: string; officeEmail?: string };
   inspection?: { name: string; date: string; who?: string };
   quoteDue?: string;
   slackChannel: string;
@@ -82,6 +84,7 @@ export interface Sub {
   trade: string;
   contact: string;
   slack: string;
+  /** Empty when nobody has recorded a certificate for this sub. */
   coiExpires: string;
 }
 

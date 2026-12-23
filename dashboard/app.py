@@ -21,12 +21,13 @@ from flask import Flask, abort, flash, g, jsonify, redirect, render_template, re
 from . import auth
 from .automation import Webhooks, token_ok, token_status
 from .insights import DEFAULT_ASSUMPTIONS, DEFAULT_SNAPSHOT, SnapshotError, build_view, load_json, load_snapshot
-from .store import StoreError, open_store
+from .store import JsonStore, StoreError, open_store
+from .company import team_snapshot, work_day
 from .brief import build_brief, send_brief, with_brief
 from .portfolio import build_team_view, client_view, landing
 from .slack import SlackConfig, SlackConnector
-from .workspace import Sandboxes, Workspace, drafted_text, overlay, role_of, unseen_edit_by
-from . import workspace_routes
+from .workspace import LIVE_DAY, Sandboxes, Workspace, current_approvals, drafted_text, overlay, role_of, unseen_edit_by
+from . import import_routes, workspace_routes
 
 RUNS = {"thursday": "08:47 request", "morning": "Morning plan"}
 
@@ -90,23 +91,39 @@ def create_app(
     # A thread lock is enough because the service runs one worker (see wsgi.py).
     posting = threading.Lock()
 
-    def snapshot() -> dict[str, Any]:
+    def sample() -> dict[str, Any]:
+        """The made-up builder, for the public pages."""
         return load_snapshot(Path(snapshot_path))
 
-    def approvals_for(day: str, user: dict[str, str] | None) -> dict[str, Any]:
-        # Demo visitors each start fresh: their approvals live in their own session, never the shared store.
-        if user and user["provider"] == "demo":
-            return dict(session.get("demoApprovals", {}))
-        return store.get("approvals", {}).get(day, {})
-
-    def workspace_for(user: dict[str, str] | None) -> Workspace:
-        """The team's shared workspace, or a demo visitor's private one."""
-        day = snapshot()["portfolio"]["sweep"]["today"]
+    def store_for(user: dict[str, str] | None) -> JsonStore:
+        """The team's shared store, or a demo visitor's private one."""
         if user and user["provider"] == "demo":
             if "sandbox" not in session:
                 session["sandbox"] = Sandboxes.new_id()
-            return Workspace(sandboxes.get(session["sandbox"]), day)
-        return Workspace(store, day)
+            return sandboxes.get(session["sandbox"])
+        return store
+
+    def snapshot(user: dict[str, str] | None) -> dict[str, Any]:
+        """What this person's team sees: their imported jobs as of today, or the sample. None is the team, for automations."""
+        return team_snapshot(sample(), store_for(user), now)
+
+    def approvals_for(day: str, user: dict[str, str] | None) -> dict[str, Any]:
+        # Demo visitors each start fresh: their approvals live in their own session, never the shared store.
+        demo = user and user["provider"] == "demo"
+        records = dict(session.get("demoApprovals", {})) if demo else store.get("approvals", {}).get(day, {})
+        return current_approvals(records, snapshot(user)["portfolio"]["sweep"]["today"]) if day == LIVE_DAY else records
+
+    def workspace_for(user: dict[str, str] | None) -> Workspace:
+        snap = snapshot(user)
+        return Workspace(store_for(user), work_day(snap), snap["portfolio"]["sweep"]["today"])
+
+    def team_brief() -> str:
+        """The team's brief without what is already approved or moved to later."""
+        snap = snapshot(None)
+        done = approvals_for(work_day(snap), None) if snap.get("imported") else {}
+        return build_brief(snap, load_json(Path(assumptions_path)), done=done)
+
+    app.extensions["team_brief"] = team_brief
 
     def may_approve(user: dict[str, str]) -> bool:
         return user["provider"] == "demo" or role_of(user["email"], env, store.get("members", {})) != "member"
@@ -179,7 +196,7 @@ def create_app(
             abort(404)
         # Re-read on every request so a fresh `npm run export:dashboard` or an
         # edited assumptions.json shows up on reload.
-        return build_view(snapshot(), load_json(Path(assumptions_path)), run_key)
+        return build_view(sample(), load_json(Path(assumptions_path)), run_key)
 
     def current_user() -> dict[str, str] | None:
         user = session.get("user")
@@ -230,9 +247,9 @@ def create_app(
     def index():
         user = current_user()
         if not user:
-            snap = snapshot()
+            snap = sample()
             return render_template("index.html", page="welcome", providers=provider_cards(env), static_mode=False, landing=landing(snap, load_json(Path(assumptions_path))))
-        snap = snapshot()
+        snap = snapshot(user)
         assumptions = load_json(Path(assumptions_path))
         status = visible_status(user)
         t = with_brief(build_team_view(snap, assumptions), snap, assumptions)
@@ -249,14 +266,14 @@ def create_app(
             user=user,
             slack=status,
             audit=list(reversed(visible_audit(user)))[:8],
-            approvals=approvals_for(snap["portfolio"]["sweep"]["today"], user),
+            approvals=approvals_for(work_day(snap), user),
             form_token=csrf_token(),
         )
 
     @app.get("/jobs/<job_id>/client")
     @signed_in
     def client_page(job_id: str):
-        data = client_view(snapshot(), job_id)
+        data = client_view(snapshot(current_user()), job_id)
         if data is None:
             abort(404)
         return render_template("client.html", c=data)
@@ -310,19 +327,19 @@ def create_app(
             session.clear()
         return redirect(url_for("index"))
 
-    def approvable(item_id: str, work: dict[str, Any]) -> dict[str, Any] | None:
+    def approvable(item_id: str, work: dict[str, Any], snap: dict[str, Any], user: dict[str, str]) -> dict[str, Any] | None:
         """Find what an approval refers to: a Coordinator draft (as last edited), the digest, the day rewrite, or a heads-up."""
-        snap = snapshot()
         sweep = snap["portfolio"]["sweep"]
         if item_id == "digest":
-            return {"label": "Morning brief", "slack": build_brief(snap, load_json(Path(assumptions_path)))}
-        if item_id == "day-maria":
+            done = approvals_for(work_day(snap), user) if snap.get("imported") else {}
+            return {"label": "Morning brief", "slack": build_brief(snap, load_json(Path(assumptions_path)), done=done)}
+        if item_id == "day-maria" and not snap.get("imported"):
             return {"label": "Maria's rewritten day", "slack": None}
         draft = next((d for d in sweep["drafts"] if d["id"] == item_id), None)
         if draft:
             draft = drafted_text(draft, work)
             text = f"_For {draft['to']}:_ {draft['body']}" if draft["kind"] == "slack" else None
-            return {"label": draft["subject"], "slack": text}
+            return {"label": draft["subject"], "slack": text, "lasts": bool(draft.get("amount"))}
         risk = next((r for r in sweep["risks"] if r["id"] == item_id), None)
         if risk:
             return {"label": risk["title"], "slack": None}
@@ -339,9 +356,11 @@ def create_app(
             return {"error": "Unknown action"}, 400
         if act == "approve" and not may_approve(user):
             return {"error": "Your role can prepare work but not approve it. Ask an approver on your team"}, 403
-        day = snapshot()["portfolio"]["sweep"]["today"]
-        workspace = workspace_for(user)
         with posting:
+            # Read under the lock, so an import can't swap the list between the check and the post.
+            snap = snapshot(user)
+            today, day = snap["portfolio"]["sweep"]["today"], work_day(snap)
+            workspace = Workspace(store_for(user), day, today)
             done = approvals_for(day, user).get(item_id)
             if done and done["act"] in ("approve", act):
                 return done, 200
@@ -349,10 +368,12 @@ def create_app(
             editor = unseen_edit_by(item_id, work, seen) if act == "approve" else None
             if editor:
                 return {"error": f"{editor} changed this draft. Read the new version, then approve it."}, 409
-            item = approvable(item_id, work)
+            item = approvable(item_id, work, snap, user)
             if item is None:
                 return {"error": "That item is no longer in today's sweep"}, 404
             record = {"act": act, "by": user["name"], "at": datetime.now().strftime("%-I:%M %p"), "detail": "", "via": via}
+            if day == LIVE_DAY:
+                record.update(on=today, lasts=bool(item.get("lasts")))
             if act == "approve" and item["slack"]:
                 if user["provider"] == "demo":
                     result = connector.preview(item["slack"], context=item["label"], approved_by=user["name"])
@@ -370,7 +391,7 @@ def create_app(
         workspace.record({"id": item_id, "title": item["label"]}, user["name"], "approved" if act == "approve" else "later", record["detail"] if item["slack"] else "")
         if user["provider"] != "demo":
             # Demo clicks stay private to the visitor; real approvals are announced to automations.
-            hooks.emit("approval.recorded", {"day": day, "item": {"id": item_id, "label": item["label"]}, **record, "provider": user["provider"]})
+            hooks.emit("approval.recorded", {"day": today, "item": {"id": item_id, "label": item["label"]}, **record, "provider": user["provider"]})
         return record, 200
 
     def version(value: Any) -> int | None:
@@ -409,11 +430,11 @@ def create_app(
     @app.get("/api/v1/morning")
     @machine
     def v1_morning():
-        snap = snapshot()
+        snap = snapshot(None)
         assumptions = load_json(Path(assumptions_path))
         t = build_team_view(snap, assumptions)
         day = snap["portfolio"]["sweep"]["today"]
-        done = store.get("approvals", {}).get(day, {})
+        done = approvals_for(work_day(snap), None)
         work = workspace_for(None).items()
         waiting = [queue_item(i, work) for i in t["queue"] if i["id"] not in done]
         return jsonify({
@@ -425,13 +446,13 @@ def create_app(
             "estimatedMinutesDrafted": round(sum(i["minutes"] or 0 for i in waiting)),
             "sinceYesterday": t["since"]["counts"],
             "items": waiting,
-            "brief": build_brief(snap, assumptions),
+            "brief": team_brief(),
         })
 
     @app.get("/api/v1/queue")
     @machine
     def v1_queue():
-        snap = snapshot()
+        snap = snapshot(None)
         t = build_team_view(snap, load_json(Path(assumptions_path)))
         owner, level = request.args.get("owner"), request.args.get("level")
         work = workspace_for(None).items()
@@ -442,14 +463,14 @@ def create_app(
     @machine
     def v1_brief_send():
         body = request.get_json(silent=True) or {}
-        snap = snapshot()
+        snap = snapshot(None)
         day = snap["portfolio"]["sweep"]["today"]
-        # Once per calendar day, not per snapshot: the snapshot's date only moves when it is exported again.
-        sent_on = now().date().isoformat()
+        # Once per calendar day. The sample's own date never moves, so it can't be used for this.
+        sent_on = day if snap.get("imported") else now().date().isoformat()
         with posting:
             if store.get("briefSent") == sent_on and not body.get("force"):
                 return jsonify({"result": "already-sent", "date": day})
-            result = send_brief(connector, build_brief(snap, load_json(Path(assumptions_path))))
+            result = send_brief(connector, team_brief())
             if result["result"] == "error":
                 return jsonify({"result": "error", "detail": SLACK_FAILED}), 502
             if result["result"] == "sent":
@@ -473,22 +494,21 @@ def create_app(
         record, status = record_approval(str(body.get("id", "")), body.get("act"), {"name": name[:80], "email": email[:120], "provider": "automation"}, "api", version(body.get("draftVersion")))
         return jsonify(record), status
 
-    workspace_routes.register(
-        app,
-        workspace_routes.Services(
-            env=env,
-            snapshot=snapshot,
-            assumptions=lambda: load_json(Path(assumptions_path)),
-            current_user=current_user,
-            workspace_for=workspace_for,
-            approvals_for=approvals_for,
-            record_approval=record_approval,
-            may_approve=may_approve,
-            slack_status=visible_status,
-            csrf_token=csrf_token,
-            posting=posting,
-        ),
+    services = workspace_routes.Services(
+        env=env,
+        snapshot=snapshot,
+        assumptions=lambda: load_json(Path(assumptions_path)),
+        current_user=current_user,
+        workspace_for=workspace_for,
+        approvals_for=approvals_for,
+        record_approval=record_approval,
+        may_approve=may_approve,
+        slack_status=visible_status,
+        csrf_token=csrf_token,
+        posting=posting,
     )
+    pages = workspace_routes.register(app, services)
+    import_routes.register(app, services, pages, sample=sample, store_for=store_for, now=now)
 
     # -- JSON API: the same data the page renders --------------------------
 
@@ -501,13 +521,13 @@ def create_app(
     @app.get("/api/team")
     @signed_in
     def api_team():
-        t = build_team_view(snapshot(), load_json(Path(assumptions_path)))
+        t = build_team_view(snapshot(current_user()), load_json(Path(assumptions_path)))
         return jsonify({k: t[k] for k in ("queue", "board", "timeline", "counts", "team", "subs", "steps", "ledger", "digest")})
 
     @app.get("/api/snapshot")
     @signed_in
     def api_snapshot():
-        return jsonify(snapshot())
+        return jsonify(snapshot(current_user()))
 
     @app.get("/api/slack/status")
     @signed_in
@@ -522,7 +542,7 @@ def create_app(
     @app.get("/healthz")
     def healthz():
         # Render restarts the service if this fails, so it checks the data the pages need.
-        snapshot()
+        sample()
         return {"ok": True}
 
     return app
