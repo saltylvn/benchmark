@@ -84,7 +84,7 @@ export const PORTFOLIO: Portfolio = {
       id: "J-1019", name: "Cedar duplex", address: "200 Cedar Way", client: "Cedar Holdings (FAKE)",
       clientEmail: "ops@cedar.example", pm: "tomas", stage: "in-progress", contract: 410000, hoursThisWeek: 31,
       lastClientUpdate: "2026-03-11", slackChannel: "#job-j1019",
-      permit: { id: "PC-2025-0533", expires: "2026-03-25" },
+      permit: { id: "PC-2025-0533", expires: "2026-03-25", officeEmail: "permits@county.example" },
       closing: "2026-05-29",
       milestones: [
         { id: "foundation", name: "Foundation", planned: "2025-12-12", done: "2025-12-15", billPct: 0.15, invoiced: true },

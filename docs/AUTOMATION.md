@@ -84,7 +84,7 @@ Headers: `X-Benchmark-Event`, `X-Benchmark-Delivery`, `X-Benchmark-Timestamp`, a
 
 - **Approve from Slack:** interactive buttons on each draft (Slack Block Kit plus a signed `/slack/actions` endpoint) that call the same approval path with the clicker as the approver.
 - **Gmail and Outlook drafts:** on `approval.recorded` for an email draft, n8n creates the draft in the PM's mailbox. A person still presses Send.
-- **Spreadsheet import:** a nightly n8n or Windmill job reads the builder's job sheet into the `Portfolio` shape, then re-runs the morning check.
+- **Nightly spreadsheet import:** people can already [upload a job sheet](IMPORT.md) by hand. A nightly n8n or Windmill job could fetch the builder's sheet and import it for them.
 - **Calendar feed:** an iCal (`.ics`) feed of the two-week look-ahead for Google, Apple or Outlook calendars.
 - **SMS for blockers:** Twilio via n8n for items that are blocked and due today, sent to the owning PM.
 - **Weekly owner report:** Friday 4 pm, wins, slips and closings at risk, as a PDF or email.

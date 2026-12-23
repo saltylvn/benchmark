@@ -247,10 +247,10 @@ class AppTest(unittest.TestCase):
         rec = self.approve("D1").get_json()
         self.assertEqual(rec["by"], "Demo viewer")
         self.assertIn("Preview only", rec["detail"])
+        self.assertEqual(self.slack.audit, [])  # a visitor's previews are theirs, not the team's
         mine = self.client.get("/api/slack/audit").get_json()
         self.assertEqual(mine[0]["mode"], "demo")
         self.assertIn("#subs-brightspark", mine[0]["payload"]["text"])
-        self.assertEqual(self.slack.audit, [])  # the shared log is for real teammates
 
     def test_approving_an_invoice_never_touches_slack(self):
         rec = self.approve("D5").get_json()
@@ -505,6 +505,7 @@ class SignInTest(unittest.TestCase):
         app, client = self.make(RecordingOpener(), slack=slack)
         client.get("/demo")
         client.post("/api/approve", json={"id": "digest", "act": "approve"}, headers={"X-Form-Token": csrf(client)})
+        self.assertEqual(slack.audit, [])
         self.assertEqual(client.get("/api/slack/audit").get_json()[0]["mode"], "demo")
         self.assertEqual([r.full_url.rsplit("/", 1)[-1] for r in slack_opener.requests], ["auth.test"])
 

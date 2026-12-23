@@ -34,6 +34,9 @@ ACTS = {
     "approved": "approved this",
     "later": "moved this to later",
     "reopened": "reopened this",
+    "imported": "imported jobs",
+    "undid": "undid an import",
+    "removed": "removed the imported jobs",
     "sent": "sent this",
     "unsent": "said this has not been sent after all",
     "undone": "took back the approval",
@@ -45,7 +48,7 @@ class Services:
     """What the pages borrow from create_app, so approvals and sign-in stay in one place."""
 
     env: dict[str, str]
-    snapshot: Callable[[], dict[str, Any]]
+    snapshot: Callable[[dict[str, str] | None], dict[str, Any]]
     assumptions: Callable[[], dict[str, Any]]
     current_user: Callable[[], dict[str, str] | None]
     workspace_for: Callable[[dict[str, str] | None], Workspace]
@@ -85,6 +88,14 @@ def outcome(item: dict[str, Any], slack: dict[str, Any], demo: bool) -> str:
     return "Approving records the decision. It changes nobody's calendar or workload."
 
 
+@dataclass(frozen=True)
+class Pages:
+    """For other modules that add a page to the workspace."""
+
+    scene: Callable[[], dict[str, Any]]
+    render: Callable[..., str]
+
+
 def saved_words(item: dict[str, Any], record: dict[str, Any]) -> str:
     """What to tell the person who just approved, including when nothing left the building."""
     if item["kind"] == "heads-up":
@@ -96,7 +107,7 @@ def saved_words(item: dict[str, Any], record: dict[str, Any]) -> str:
     return f"Approved: {item['title']}"
 
 
-def register(app: Flask, s: Services) -> None:
+def register(app: Flask, s: Services) -> Pages:
     app.jinja_env.filters["when"] = when
     app.jinja_env.filters["short_date"] = short
 
@@ -128,7 +139,7 @@ def register(app: Flask, s: Services) -> None:
             "role": "approver" if demo else role_of(user["email"], s.env, members),
         }
         me["canApprove"] = s.may_approve(user)
-        snap = s.snapshot()
+        snap = s.snapshot(user)
         t = build_team_view(snap, s.assumptions())
         pms = {o["id"]: o["name"] for o in t["owners"]}
         if me["covers"] not in pms:
@@ -166,6 +177,7 @@ def register(app: Flask, s: Services) -> None:
             "snap": snap,
             "workspace": workspace,
             "day": workspace.day,
+            "imported": snap.get("imported"),
             "members": current,
             "alerts": alerts,
             "unread": sum(1 for a in alerts if a["unread"]),
@@ -179,7 +191,7 @@ def register(app: Flask, s: Services) -> None:
             "cards": cards,
             "items": items,
             "myOpen": sum(1 for i in items if i["state"] in ("open", "ready") and is_mine(i, me)),
-            "version": fingerprint(workspace.day, work, approvals, people),
+            "version": fingerprint(workspace.day, t["today"], (snap.get("imported") or {}).get("at"), work, approvals, people),
         }
 
     def page(template: str, c: dict[str, Any], here: str, **more: Any) -> str:
@@ -481,3 +493,5 @@ def register(app: Flask, s: Services) -> None:
         if not s.current_user():
             return jsonify({"error": "Sign in or open the demo first."}), 401
         return jsonify({"version": scene()["version"]})
+
+    return Pages(scene=scene, render=page)

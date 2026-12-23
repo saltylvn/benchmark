@@ -4,6 +4,7 @@
 {% block main %}
 <div class="ws-head">
   <h1>Jobs</h1>
+  <a class="ws-btn" href="{{ url_for('work_import') }}">{{ 'Update from a spreadsheet' if imported else 'Import your jobs' }}</a>
   <form method="get"><label>Run by <select name="pm" data-autosubmit><option value="">Everyone</option>{% for key, name in pms.items() %}<option value="{{ key }}"{{ ' selected' if key == pm }}>{{ name }}</option>{% endfor %}</select></label><noscript><button class="ws-btn">Show</button></noscript></form>
 </div>
 <div class="ws-table" role="region" aria-label="Jobs" tabindex="0">
