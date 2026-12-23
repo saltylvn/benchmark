@@ -12,7 +12,7 @@ import json
 import secrets
 import threading
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from .auth import _split
@@ -29,6 +29,8 @@ ROLE_NOTE = {
     "member": "Assigns, edits drafts and adds notes, but cannot approve",
 }
 KEEP_DAYS = 14
+LIVE_DAY = "live"  # where teamwork on imported jobs is kept, because it carries on from day to day
+APPROVAL_DAYS = 7
 KEEP_ITEM_LOG = 60
 KEEP_ACTIVITY = 300
 MAX_NOTE = 1000
@@ -69,6 +71,48 @@ def role_of(email: str, env: dict[str, str], members: dict[str, Any]) -> str:
     if admins:
         return role if role in ("approver", "member") else "member"
     return "approver"
+
+
+def waits_to_send(record: dict[str, Any], work: dict[str, Any]) -> bool:
+    """An approved email or invoice that nobody has marked as sent."""
+    return bool(record.get("toSend")) and not work.get("sent")
+
+
+def current_approvals(records: dict[str, Any], work: dict[str, Any], today: str) -> dict[str, Any]:
+    """The decisions that still stand on ``today``, for imported jobs whose list runs from day to day.
+
+    "Later" and the morning brief last one day. An approval lasts a week: if the spreadsheet
+    still shows the problem after that, someone should look again. The week starts when the email
+    goes out, so nothing leaves the To send list by itself. An approved amount stays approved,
+    so the same money is never asked for twice.
+    """
+    week_ago = (date.fromisoformat(today) - timedelta(days=APPROVAL_DAYS)).isoformat()
+
+    def stands(item_id: str, r: dict[str, Any]) -> bool:
+        if r["act"] == "skip" or item_id == "digest":
+            return r.get("on") == today
+        w = work.get(item_id, {})
+        acted = max(r.get("on", ""), (w.get("sent") or {}).get("on", ""))
+        return bool(r.get("lasts")) or waits_to_send(r, w) or acted > week_ago
+
+    return {k: r for k, r in records.items() if stands(k, r)}
+
+
+def mention_billed(sweep: dict[str, Any], records: dict[str, Any]) -> None:
+    """Say on an open invoice what was already approved on that job and has since left the list.
+
+    Renaming a milestone or changing the contract makes a new invoice. Only a person knows
+    whether it replaces the approved one, so they have to see both.
+    """
+    listed = {d["id"] for d in sweep["drafts"]}
+    risks = {r["id"]: r for r in sweep["risks"]}
+    for d in sweep["drafts"]:
+        if not d.get("amount") or d["id"] in records:
+            continue
+        gone = [r for k, r in records.items() if r.get("lasts") and k not in listed and r["jobId"] == d.get("jobId")]
+        if gone:
+            said = "; ".join(f"{r['label']}, ${r['amount']:,.0f} on {r['on']}" for r in gone[-3:])
+            risks[d["riskId"]]["detail"] += f" Already approved on this job: {said}. Check this isn't the same work."
 
 
 def editable(item: dict[str, Any]) -> bool:
@@ -130,7 +174,7 @@ def overlay(
                 "reassigned": holder != i["owner"],
                 "state": state,
                 "canUndo": can_undo(state, record),
-                "sent": w.get("sent"),
+                "sent": w.get("sent") if record else None,
                 "unsure": w.get("sending"),
                 "record": record,
                 "log": w.get("log", []),
@@ -191,10 +235,15 @@ def fingerprint(*parts: Any) -> str:
 class Workspace:
     """Writes one person's actions on one day's items. ``key`` is who is acting, so they aren't alerted to their own work."""
 
-    def __init__(self, store: JsonStore, day: str, key: str = ""):
+    def __init__(self, store: JsonStore, day: str, key: str = "", today: str | None = None):
         self.store = store
         self.day = day
         self.key = key
+        self.today = today or day
+
+    def _standing(self, data: dict[str, Any]) -> dict[str, Any]:
+        records = data.get("approvals", {}).get(self.day, {})
+        return current_approvals(records, data.get("work", {}).get(self.day, {}), self.today) if self.day == LIVE_DAY else records
 
     def items(self) -> dict[str, Any]:
         return self.store.get("work", {}).get(self.day, {})
@@ -282,7 +331,7 @@ class Workspace:
         original = body == item["body"] and (not subject or subject == item["subject"])
 
         def change(data: dict[str, Any]) -> None:
-            if data.get("approvals", {}).get(self.day, {}).get(item["id"], {}).get("act") == "approve":
+            if self._standing(data).get(item["id"], {}).get("act") == "approve":
                 raise WorkError("This draft is already approved, so it can't change.")
             if data.get("work", {}).get(self.day, {}).get(item["id"], {}).get("sending"):
                 raise WorkError("This may already be in Slack, so its words can't change until someone checks.")
@@ -307,11 +356,12 @@ class Workspace:
 
         def change(data: dict[str, Any]) -> dict[str, Any] | None:
             entry = self._entry(data, item_id)
-            if data.get("approvals", {}).get(self.day, {}).get(item_id, {}).get("act") == "approve":
-                return {"by": data["approvals"][self.day][item_id]["by"], "at": now_iso()}
+            done = self._standing(data).get(item_id, {})
+            if done.get("act") == "approve":
+                return {"by": done["by"], "at": now_iso()}
             if entry.get("sending"):
                 return entry["sending"]
-            entry["sending"] = {"by": who, "at": now_iso()}
+            entry["sending"] = {"by": who, "at": now_iso(), "on": self.today}
             return None
 
         return self.store.transact(change)
@@ -321,18 +371,26 @@ class Workspace:
         self.store.transact(lambda data: self._entry(data, item_id).pop("sending", None))
 
     def decide(self, item: dict[str, Any], record: dict[str, Any]) -> None:
-        """Save an approval or a "later", and end any claim, in one write."""
+        """Save an approval or a "later", and end any claim, in one write.
+
+        A new decision starts over: if last week's approval was sent and ran out, this one still has to be.
+        """
 
         def change(data: dict[str, Any]) -> None:
             data.setdefault("approvals", {}).setdefault(self.day, {})[item["id"]] = record
-            self._entry(data, item["id"]).pop("sending", None)
+            entry = self._entry(data, item["id"])
+            entry.pop("sending", None)
+            entry.pop("sent", None)
 
         self.store.transact(change)
+
+    def not_sent(self, item_id: str) -> None:
+        self.store.transact(lambda data: self._entry(data, item_id).pop("sent", None))
 
     def mark_sent(self, item: dict[str, Any], who: str) -> None:
         def change(data: dict[str, Any]) -> None:
             if not self._entry(data, item["id"]).get("sent"):
-                self._log(data, item, who, "sent")["sent"] = {"by": who, "at": now_iso()}
+                self._log(data, item, who, "sent")["sent"] = {"by": who, "at": now_iso(), "on": self.today}
 
         self.store.transact(change)
 

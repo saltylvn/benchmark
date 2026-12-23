@@ -1,0 +1,66 @@
+{% extends "work_base.html" %}
+{% from "_work_macros.html" import csrf %}
+{% block title %}Import jobs{% endblock %}
+{% block width %}narrow{% endblock %}
+{% block main %}
+<a class="ws-back always" href="{{ url_for('work_jobs') }}">All jobs</a>
+<h1>{{ 'Update your jobs' if imported else 'Import your jobs' }}</h1>
+{% if problems %}
+<div class="ws-problems" role="alert">
+  <p><b>Nothing was imported. Fix {{ 'this' if problems|length == 1 else 'these' }} in your spreadsheet, then upload it again.</b></p>
+  <ul>{% for p in problems %}<li>{{ p }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+{% if imported %}
+<p class="ws-why">Showing <b>{{ imported.summary }}</b> from {{ imported.file }}, imported by {{ imported.by }} on {{ imported.at|when }}. Each morning's check runs on these with that day's date.</p>
+{% if imported.notes %}
+<h2>What to know about this import</h2>
+<ul class="ws-notes">{% for n in imported.notes %}<li>{{ n }}</li>{% endfor %}</ul>
+{% endif %}
+{% else %}
+<p class="ws-why">You're looking at a made-up builder. Upload a spreadsheet of your own jobs and the morning check runs on them, with today's date.</p>
+{% endif %}
+{% if me.demo %}<p class="ws-dim">This is a demo, so your import is private to this browser and is deleted when the demo restarts.</p>{% endif %}
+
+{% if refused %}<p class="ws-flash info">{{ refused }}</p>{% else %}
+{% if forgets %}<p class="ws-flash info">This site loses its saved data whenever it restarts, including imported jobs. Set DATABASE_URL to keep them.</p>{% endif %}
+<form class="ws-import" method="post" action="{{ url_for('work_import_file') }}" enctype="multipart/form-data" data-guard>
+  {{ csrf(form_token) }}
+  <label>Spreadsheet <input type="file" name="file" accept=".xlsx,.csv" required></label>
+  <label>Company name <input name="company" value="{{ company }}" maxlength="80" autocomplete="organization" required></label>
+  <label>Time zone <select name="zone">{% for key, name in zones.items() %}<option value="{{ key }}"{{ ' selected' if key == zone }}>{{ name }}</option>{% endfor %}</select></label>
+  <button class="ws-btn primary">{{ 'Replace the jobs' if imported else 'Import the jobs' }}</button>
+  <p class="ws-dim">{% if imported %}The new file replaces the whole list. Approvals, notes and handoffs stay with items that haven't changed.{% else %}Excel (.xlsx) with a sheet per list, or a CSV of just your jobs. In Google Sheets, choose File, Download, Microsoft Excel.{% endif %} If anything can't be read, nothing is imported and you see which rows to fix.</p>
+</form>
+
+<h2>Spreadsheets to start from</h2>
+<ul class="ws-notes">
+  {% if imported %}<li><a href="{{ url_for('work_import_download', which='current') }}">Your jobs as they are now</a>. Change them and upload the file again.</li>{% endif %}
+  <li><a href="{{ url_for('work_import_download', which='template') }}">Blank template</a>, with every column explained.</li>
+  <li><a href="{{ url_for('work_import_download', which='example') }}">Filled-in example</a>, a made-up builder with dates around today.</li>
+</ul>
+{% endif %}
+
+<h2>Columns it reads</h2>
+<p class="ws-dim">Only the Jobs sheet is needed. Common names for the same thing also work, such as “Customer” for Client. Columns in bold are required.</p>
+{% for s in sheets %}
+<details class="ws-sheet-guide">
+  <summary>{{ s.title }}</summary>
+  <p>{{ s.about }}</p>
+  <dl class="ws-dl">{% for c in s.columns %}<div><dt>{% if c.required %}<b>{{ c.title }}</b>{% else %}{{ c.title }}{% endif %}</dt><dd>{{ c.note }}</dd></div>{% endfor %}</dl>
+</details>
+{% endfor %}
+
+{% if imported and not refused %}
+<h2>Go back</h2>
+{% if imported.canUndo %}
+<form method="post" action="{{ url_for('work_import_undo') }}">{{ csrf(form_token) }}<button class="ws-btn">Bring back the import before this one</button></form>
+{% endif %}
+<form class="ws-import" method="post" action="{{ url_for('work_import_remove') }}">
+  {{ csrf(form_token) }}
+  <label class="ws-check"><input type="checkbox" name="sure" value="yes" required> Delete the imported jobs and show the sample builder again</label>
+  <button class="ws-btn">Delete the imported jobs</button>
+</form>
+{% endif %}
+{% endblock %}

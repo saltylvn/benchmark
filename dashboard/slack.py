@@ -73,6 +73,19 @@ class SlackConfig:
         return bool(self.bot_token and self.channel and self.signing_secret and self.send_enabled)
 
 
+def _sections(text: str, limit: int = 2900) -> list[str]:
+    """Slack refuses a section over 3,000 characters, which a brief for about 35 jobs passes. Split between lines."""
+    parts = [""]
+    for line in text.split("\n"):
+        while len(line) > limit:
+            parts.append(line[:limit])
+            line = line[limit:]
+        if len(parts[-1]) + len(line) + 1 > limit and parts[-1].strip():
+            parts.append("")
+        parts[-1] = f"{parts[-1]}\n{line}" if parts[-1] else line
+    return [p for p in parts if p.strip()] or [text]
+
+
 @dataclass
 class SlackConnector:
     config: SlackConfig
@@ -136,7 +149,7 @@ class SlackConnector:
         return {
             "text": text,
             "blocks": [
-                {"type": "section", "text": {"type": "mrkdwn", "text": text}},
+                *({"type": "section", "text": {"type": "mrkdwn", "text": part}} for part in _sections(text)),
                 {
                     "type": "context",
                     "elements": [
@@ -147,7 +160,7 @@ class SlackConnector:
         }
 
     def preview(self, text: str, *, context: str, approved_by: str) -> dict[str, Any]:
-        """What would be sent, without touching Slack or the shared log. Used for demo visitors."""
+        """What would be sent, without touching Slack or the team's log. Used for demo visitors, whose drafts are private."""
         return {
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "context": context,

@@ -55,6 +55,13 @@ function waitingOnBuyer(j: Job, item: string, today: string): boolean {
   return (j.selections ?? []).some((x) => !x.done && x.item.toLowerCase().includes(word) && daysBetween(today, x.due) <= RULES.selectionWarnDays);
 }
 
+/** "in 8 days", "tomorrow", "today", "3 days ago". */
+function when(days: number): string {
+  if (days === 0) return "today";
+  if (days === 1) return "tomorrow";
+  return days > 0 ? `in ${days} days` : `${-days} day${days === -1 ? "" : "s"} ago`;
+}
+
 function shortDate(iso: string): string {
   const d = new Date(`${iso}T00:00:00Z`);
   return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
@@ -86,7 +93,7 @@ export function jobStatus(job: Job, today: string, risks: Risk[]): JobStatus {
   const next = milestones.find((m) => !m.done) ?? null;
 
   let status: JobStatus["status"] = "on-track";
-  let reason = next ? `Next: ${next.name} ${shortDate(next.planned)}.` : "All milestones done.";
+  let reason = next ? `Next: ${next.name} ${shortDate(next.planned)}.` : milestones.length ? "All milestones done." : "No milestones listed yet.";
   if (lateNow.length > 0) {
     status = "behind";
     reason = `${lateNow[0]!.name} is ${daysLate} day${daysLate === 1 ? "" : "s"} late.`;
@@ -126,9 +133,24 @@ export function sweepPortfolio(p: Portfolio): Sweep {
   for (const sub of p.subs) {
     const upcoming = p.bookings.filter((b) => b.subId === sub.id && daysBetween(p.today, b.date) >= 0);
     if (upcoming.length === 0) continue;
-    const left = daysBetween(p.today, sub.coiExpires);
     const first = upcoming[0]!;
     const owner = job(first.jobId).pm;
+    if (!sub.coiExpires) {
+      found += 1;
+      const r = add({
+        key: `insurance:${sub.id}`, kind: "insurance", level: "watch", jobId: first.jobId, owner,
+        title: `No insurance certificate on file for ${sub.name}`,
+        detail: `Booked ${first.task.toLowerCase()} on ${first.jobId} ${shortDate(first.date)}, and no end date is recorded.`,
+        due: first.date,
+      });
+      draft({
+        kind: "slack", riskId: r.id, owner, to: sub.slack || sub.name, jobId: first.jobId, task: "subNudge",
+        subject: `Insurance certificate for ${first.jobId}`,
+        body: `Hi ${sub.contact.replace(" (FAKE)", "")}, we don't have a current certificate of insurance on file for you. Can you send it before ${shortDate(first.date)} (${first.task.toLowerCase()} on ${first.jobId})? Thanks.`,
+      });
+      continue;
+    }
+    const left = daysBetween(p.today, sub.coiExpires);
     if (left < 0 || daysBetween(sub.coiExpires, first.date) > 0) {
       found += 1;
       const r = add({
@@ -138,7 +160,7 @@ export function sweepPortfolio(p: Portfolio): Sweep {
         due: first.date,
       });
       draft({
-        kind: "slack", riskId: r.id, owner, to: sub.slack, jobId: first.jobId, task: "subNudge",
+        kind: "slack", riskId: r.id, owner, to: sub.slack || sub.name, jobId: first.jobId, task: "subNudge",
         subject: `Insurance certificate for ${first.jobId}`,
         body: `Hi ${sub.contact.replace(" (FAKE)", "")}, we need a current certificate of insurance before ${shortDate(first.date)} (${first.task.toLowerCase()} on ${first.jobId}). Can you send it today? Thanks.`,
       });
@@ -146,12 +168,12 @@ export function sweepPortfolio(p: Portfolio): Sweep {
       found += 1;
       const r = add({
         key: `insurance:${sub.id}`, kind: "insurance", level: "watch", jobId: first.jobId, owner,
-        title: `${sub.name} insurance ends in ${left} days`,
+        title: `${sub.name} insurance ends ${when(left)}`,
         detail: `Certificate ends ${shortDate(sub.coiExpires)}. Next booking ${first.jobId} ${shortDate(first.date)}.`,
         due: sub.coiExpires,
       });
       draft({
-        kind: "slack", riskId: r.id, owner, to: sub.slack, jobId: first.jobId, task: "subNudge",
+        kind: "slack", riskId: r.id, owner, to: sub.slack || sub.name, jobId: first.jobId, task: "subNudge",
         subject: "Insurance renewal",
         body: `Hi ${sub.contact.replace(" (FAKE)", "")}, your certificate of insurance on file ends ${shortDate(sub.coiExpires)}. Please send the renewal before then so ${first.jobId} stays on schedule.`,
       });
@@ -169,14 +191,14 @@ export function sweepPortfolio(p: Portfolio): Sweep {
         found += 1;
         const r = add({
           key: `permit:${j.id}`, kind: "permit", level: left <= 7 ? "blocked" : "watch", jobId: j.id, owner: j.pm,
-          title: `Permit ${j.permit.id} expires in ${left} days`,
-          detail: `Work on ${j.name} is planned past ${shortDate(j.permit.expires)}. File the extension now.`,
+          title: `Permit ${j.permit.id} ${left < 0 ? "expired" : "expires"} ${when(left)}`,
+          detail: `Work on ${j.name} is planned past ${shortDate(j.permit.expires)}. ${left < 0 ? "Work can't continue until it is renewed." : "File the extension now."}`,
           due: j.permit.expires,
         });
         draft({
-          kind: "email", riskId: r.id, owner: j.pm, to: "permits@county.example", jobId: j.id, task: "permitCheck",
+          kind: "email", riskId: r.id, owner: j.pm, to: j.permit.officeEmail ?? "", jobId: j.id, task: "permitCheck",
           subject: `Extension request, permit ${j.permit.id}, ${j.address}`,
-          body: `Hello,\n\nWe are requesting an extension for permit ${j.permit.id} at ${j.address}. It expires ${shortDate(j.permit.expires)} and work is scheduled through ${shortDate(j.milestones.at(-1)!.planned)}.\n\nThank you,\n${person(j.pm).name}\n${p.company}`,
+          body: `Hello,\n\nWe are requesting an extension for permit ${j.permit.id} at ${j.address}. It ${left < 0 ? "expired" : "expires"} ${shortDate(j.permit.expires)} and work is scheduled through ${shortDate(j.milestones.at(-1)!.planned)}.\n\nThank you,\n${person(j.pm).name}\n${p.company}`,
         });
       }
     }
@@ -201,15 +223,15 @@ export function sweepPortfolio(p: Portfolio): Sweep {
     const final = j.milestones.find((m) => !m.done && m.billPct);
     const held = final ? j.contract * (final.billPct ?? 0) : 0;
     const r = add({
-      key: `lien-waiver:${w.subId}:${j.id}`, kind: "lien-waiver", level: "blocked", jobId: j.id, owner: j.pm,
+      key: `lien-waiver:${w.subId}:${j.id}:${w.neededFor}`, kind: "lien-waiver", level: "blocked", jobId: j.id, owner: j.pm,
       title: `${sub.name} lien waiver missing`,
-      detail: `${w.neededFor} on ${j.name} (${money(held)}) cannot be collected until it arrives.`,
+      detail: `${w.neededFor} on ${j.name}${held ? ` (${money(held)})` : ""} cannot be collected until it arrives.`,
       due: final?.planned,
     });
     draft({
-      kind: "slack", riskId: r.id, owner: j.pm, to: sub.slack, jobId: j.id, task: "lienChase",
+      kind: "slack", riskId: r.id, owner: j.pm, to: sub.slack || sub.name, jobId: j.id, task: "lienChase",
       subject: `Lien waiver for ${j.id}`,
-      body: `Hi ${sub.contact.replace(" (FAKE)", "")}, we still need your final lien waiver for ${j.name} (${j.id}) so we can close out. Could you send it by tomorrow?`,
+      body: `Hi ${sub.contact.replace(" (FAKE)", "")}, we still need your ${/^final/i.test(w.neededFor) ? "final lien waiver" : `lien waiver (${w.neededFor.toLowerCase()})`} for ${j.name} (${j.id}) so we can ${/^final/i.test(w.neededFor) ? "close out" : "release payment"}. Could you send it by tomorrow?`,
     });
   }
   steps.push({ agent: "coordinator", check: "Lien waivers before final payments", looked: p.lienWaivers.length, found });
@@ -220,7 +242,7 @@ export function sweepPortfolio(p: Portfolio): Sweep {
     for (const m of j.milestones.filter((x) => x.done && x.billPct && !x.invoiced)) {
       found += 1;
       const amount = j.contract * m.billPct!;
-      const pct = Math.round(m.billPct! * 100);
+      const pct = Number((m.billPct! * 100).toFixed(2));
       if (j.lender) {
         const r = add({
           key: `draw:${j.id}:${m.id}`, kind: "draw", level: "watch", jobId: j.id, owner: j.pm,
@@ -250,7 +272,7 @@ export function sweepPortfolio(p: Portfolio): Sweep {
 
   // 5. Clients waiting on an update.
   found = 0;
-  for (const j of p.jobs.filter((x) => x.stage !== "lead")) {
+  for (const j of p.jobs.filter((x) => x.stage !== "lead" && x.lastClientUpdate)) {
     const quiet = daysBetween(j.lastClientUpdate, p.today);
     if (quiet < RULES.clientUpdateDays) continue;
     found += 1;
@@ -272,15 +294,15 @@ export function sweepPortfolio(p: Portfolio): Sweep {
   // 6. Subs double-booked across jobs.
   found = 0;
   const seen = new Map<string, typeof p.bookings>();
-  for (const b of p.bookings) {
+  for (const b of p.bookings.filter((x) => daysBetween(p.today, x.date) >= 0)) {
     const key = `${b.subId}|${b.date}`;
     seen.set(key, [...(seen.get(key) ?? []), b]);
   }
   for (const [key, list] of seen) {
-    if (list.length < 2) continue;
+    if (new Set(list.map((x) => x.jobId)).size < 2) continue; // two tasks on one job is a normal day
     found += 1;
     const sub = p.subs.find((s) => s.id === key.split("|")[0])!;
-    const [a, b] = [job(list[0]!.jobId), job(list[1]!.jobId)];
+    const [a, b] = [job(list[0]!.jobId), job(list.find((x) => x.jobId !== list[0]!.jobId)!.jobId)];
     // The job whose next open milestone comes first keeps the crew. A job with nothing open sorts last.
     const nextOpen = (j: Job) => j.milestones.find((m) => !m.done)?.planned ?? "9999-12-31";
     const later = nextOpen(b) < nextOpen(a) ? a : nextOpen(a) < nextOpen(b) ? b : b;
@@ -301,11 +323,14 @@ export function sweepPortfolio(p: Portfolio): Sweep {
 
   // 7. Quotes due.
   found = 0;
-  for (const j of p.jobs.filter((x) => x.quoteDue && daysBetween(p.today, x.quoteDue) <= 1 && daysBetween(p.today, x.quoteDue) >= 0)) {
+  for (const j of p.jobs.filter((x) => x.quoteDue && daysBetween(p.today, x.quoteDue) <= 1)) {
+    const left = daysBetween(p.today, j.quoteDue!);
+    // Past its date, a quote is only still owed while the job is a lead or a quote.
+    if (left < 0 && j.stage !== "lead" && j.stage !== "quote") continue;
     found += 1;
     add({
       key: `quote-due:${j.id}`, kind: "quote-due", level: "watch", jobId: j.id, owner: j.pm,
-      title: `Quote for ${j.name} due ${daysBetween(p.today, j.quoteDue!) === 0 ? "today" : "tomorrow"}`,
+      title: `Quote for ${j.name} ${left < 0 ? "was due" : "due"} ${when(left)}`,
       detail: `${money(j.contract)} estimate for ${j.client}.`,
       due: j.quoteDue,
     });

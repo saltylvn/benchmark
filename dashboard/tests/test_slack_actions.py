@@ -8,11 +8,13 @@ import time
 import unittest
 import urllib.error
 import urllib.parse
+from datetime import datetime, timezone
 
 from dashboard.app import create_app
 from dashboard.slack import SlackConfig, SlackConnector
 from dashboard.slack_actions import CARDS, card, signed_by_slack
 from dashboard.tests.test_automation import Response, bearer, TOKEN
+from dashboard.tests.test_import import jobs_file, upload
 from dashboard.workspace import WorkError, Workspace
 
 SECRET = "slack-signing-secret"
@@ -72,12 +74,12 @@ def signature(body, ts, secret=SECRET):
 class Channel:
     """A Slack channel with the morning brief and its buttons already posted."""
 
-    def __init__(self, env=None, config=None, post=True, background=False):
+    def __init__(self, env=None, config=None, post=True, background=False, **more):
         self.slack = FakeSlack()
         settings = {"bot_token": "xoxb-test", "channel": "C1", "send_enabled": True, "signing_secret": SECRET, **(config or {})}
         self.connector = SlackConnector(SlackConfig(**settings), opener=self.slack)
         base = {"AUTOMATION_TOKEN": TOKEN, "ALLOWED_EMAIL_DOMAINS": "summit.example", "PUBLIC_URL": "https://bench.example"}
-        self.app = create_app(env={**base, **(env or {})}, slack=self.connector, webhook_background=background)
+        self.app = create_app(env={**base, **(env or {})}, slack=self.connector, webhook_background=background, **more)
         self.client = self.app.test_client()
         self.store = self.app.extensions["store"]
         if post:
@@ -275,6 +277,14 @@ class PressTest(unittest.TestCase):
         c.press(pressed=c.button("D1", cards=[update]))
         self.assertEqual(c.approval()["act"], "approve")
 
+    def test_an_approved_item_that_changed_since_just_shows_the_approval(self):
+        c = Channel()
+        message, b = c.button("D1")
+        c.press("D1")
+        c.press(pressed=(message, {**b, "value": json.dumps({**json.loads(b["value"]), "stamp": "old", "shown": "old"})}))
+        self.assertEqual(c.whispers(), [])
+        self.assertIn("Approved by Pat Lee", words(c.slack.of("chat.update")[-1]))
+
     def test_later_after_an_approval_changes_nothing(self):
         c = Channel()
         c.press("D1")
@@ -401,6 +411,48 @@ class PressTest(unittest.TestCase):
         self.assertIn("Handled by Pat Lee", words(c.slack.of("chat.update")[0]))
         self.assertEqual(c.approval(heads_up)["act"], "approve")
         self.assertEqual(c.posted(), [])
+
+
+class ImportedJobsTest(unittest.TestCase):
+    """The same buttons on a team's own jobs, whose approvals are kept under "live" and not a date."""
+
+    def setUp(self):
+        self.c = Channel(post=False, now=lambda: datetime(2027, 2, 10, 16, 0, tzinfo=timezone.utc))
+        self.pat = self.c.app.test_client()
+        with self.pat.session_transaction() as sess:
+            sess["user"] = {"name": "Pat Lee", "email": "pat@summit.example", "provider": "google", "providerLabel": "Google"}
+        self.pat.get("/work")
+        upload(self.pat, jobs_file())
+        self.c.client.post("/api/v1/brief/send", headers=bearer(), json={})
+        self.c.cards = [b for b in self.c.slack.of("chat.postMessage") if b.get("thread_ts")]
+
+    def first(self, label):
+        return next((m, b) for m in self.c.cards for b in buttons(m) if b["text"]["text"] == label)
+
+    def live(self):
+        return self.c.store.get("approvals", {}).get("live", {})
+
+    def test_an_invoice_is_approved_under_its_own_id(self):
+        message, button = self.first("Approve invoice")
+        self.assertIn("$6,000", words(message))
+        self.c.press(pressed=(message, button))
+        record = self.live()[json.loads(button["value"])["id"]]
+        self.assertEqual((record["act"], record["by"], record["amount"]), ("approve", "Pat Lee", 6000))
+        self.assertEqual(self.c.whispers(), [])
+        self.assertEqual(buttons(self.c.slack.of("chat.update")[0]), [])
+
+    def test_a_changed_amount_is_refused_and_redrawn(self):
+        pressed = self.first("Approve invoice")
+        upload(self.pat, jobs_file(Contract=30000))
+        self.c.press(pressed=pressed)
+        self.assertEqual(self.live(), {})
+        self.assertEqual(len(self.c.whispers()), 1)
+
+    def test_a_press_on_the_sample_after_an_import_changes_nothing(self):
+        sample = Channel().button("D1")
+        self.c.press(pressed=sample)
+        self.assertEqual(self.live(), {})
+        self.assertIn("no longer on today's list", self.c.whispers()[0])
 
 
 class WhoTest(unittest.TestCase):

@@ -158,13 +158,13 @@ flowchart LR
 | **Service** | Python 3.10+, Flask 3, Jinja, gunicorn, ruff |
 | **Front end** | Server-rendered HTML, plain JavaScript, design tokens for a paper-and-ink light mode and a navy dark mode, installable PWA |
 | **Infra** | Render (Blueprint), GitHub Actions (CI and a scheduled brief), n8n |
-| **Tests** | 288: 83 TypeScript (fixtures, property tests, cross-language webhook signatures) and 205 Python (routes, the team workspace, Postgres, OAuth, Slack and its buttons, automation API, webhooks, scheduler, security headers, deploy) |
+| **Tests** | 347: 97 TypeScript (fixtures, property tests, the imported-jobs check, cross-language webhook signatures) and 250 Python (routes, the team workspace, spreadsheet import, Postgres, OAuth, Slack and its buttons, automation API, webhooks, scheduler, security headers, deploy) |
 
 ## Design decisions
 
 1. **Drafts only, a named person approves.** Construction teams trust automation with buyers, lenders and subs only if nothing leaves without a person. The code has no send path for email or invoices, and Slack sends need two locks.
 2. **Code computes, models phrase.** Dates, dollars and schedule logic are deterministic and tested. A model may only reword, and the guard enforces that.
-3. **Contract between layers.** One versioned snapshot (`schema: 1`), a drift test, and a schema check. The Python side never re-plans.
+3. **Contract between layers.** One versioned snapshot (`schema: 1`), a drift test, and a schema check. The Python side never re-plans: for imported jobs it runs the same TypeScript check, bundled, with today's date.
 4. **Honest numbers.** Time saved comes from per-task minutes in [`dashboard/assumptions.json`](dashboard/assumptions.json) and is always labeled an estimate. The landing page shows the demo's own numbers, not invented customer counts.
 5. **One worker, one small document of state.** It's the right size for a demo and a small team. It lives in a file, or in one Postgres row when `DATABASE_URL` is set, so a host that wipes its disk doesn't lose the team's work.
 
@@ -206,7 +206,7 @@ render.yaml        one-click deploy
 
 - **More places to act:** Gmail and Outlook drafts and SMS for blockers via n8n (see [docs/AUTOMATION.md](docs/AUTOMATION.md#7-more-automation-worth-adding)).
 - **Calendar:** a subscribable feed of the two-week look-ahead, then two-way Google Calendar.
-- **Real data in:** spreadsheet import first, then a Procore connector into the same `Portfolio` shape.
+- **Real data in:** spreadsheet import is live ([docs/IMPORT.md](docs/IMPORT.md)); next, a Procore connector into the same `Portfolio` shape.
 - **Usage numbers** (approval rate, edits before approval) to replace estimates with measurements.
 
 ## How this was built

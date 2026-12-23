@@ -177,7 +177,7 @@ def register(app: Flask, s: Services, connector: SlackConnector, site: str, back
 
     def items() -> tuple[str, list[dict[str, Any]]]:
         workspace = s.workspace_for(None)
-        queue = build_team_view(s.snapshot(), s.assumptions())["queue"]
+        queue = build_team_view(s.snapshot(None), s.assumptions())["queue"]
         # Stamped before the team's edits go on top, the way record_approval checks it.
         queue = [{**i, "stamp": stamp(i, workspace.day)} for i in queue]
         return workspace.day, overlay(queue, workspace.items(), s.approvals_for(workspace.day, None), {})
@@ -209,7 +209,9 @@ def register(app: Flask, s: Services, connector: SlackConnector, site: str, back
         if item is None or value.get("day") != day:
             note = "This is no longer on today's list."
             return closed(message, note), f"{note} Nothing changed."
-        if not approved(item) and value.get("shown") != shown(item):
+        if approved(item):
+            return draw(item, day), ""
+        if value.get("shown") != shown(item):
             return draw(item, day), "This changed after it was posted, so nothing was recorded. Read the new version, then press again."
         record, status = s.record_approval(item["id"], act, user, "slack", value.get("seen"), value.get("stamp"))
         day, item = find()

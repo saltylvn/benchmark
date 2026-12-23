@@ -40,7 +40,7 @@ The morning brief posts to Slack, and its six most urgent open items follow in t
 - **You approve the words you read.** If the draft changed after it was posted, the press is refused and the message is redrawn with the new version.
 - **A message stays up to date when you press it.** An approval made on the website shows in Slack only when someone next presses that message. Nothing is approved or posted twice.
 - **Later can be undone.** The message keeps its Approve button.
-- **Undo is on the website.** An approved email or invoice can be undone there. The old Slack message still says approved, and the item comes back with fresh buttons in the next morning brief.
+- **Undo is on the website.** An approved email or invoice can be undone there. The old Slack message still says approved, and the item can come back with fresh buttons in the next morning brief if it is among the six most urgent.
 - **An unclear answer from Slack holds the item.** The message says so and drops its buttons until someone checks the channel and settles it on the website.
 
 Everyone in the Slack channel can read these drafts, including invoice amounts, so use an internal channel.
@@ -64,8 +64,8 @@ To run the database tests locally, set `TEST_DATABASE_URL` to an empty test data
 
 ## Not doing
 
-- Real job data. The list still comes from the sample builder until an import exists.
-- Carrying holds and the To send list from one sample day to the next. The sample list starts fresh each day it is exported.
+- Editing jobs in the app. They come from the sample builder, or from your spreadsheet: see [IMPORT.md](IMPORT.md).
+- Carrying holds and the To send list from one sample day to the next. The sample list starts fresh each day it is exported. Imported jobs do carry over.
 - Several companies in one deployment, or more than one server worker.
 - Sending email or changing calendars.
 - Email, phone or Slack notifications. Alerts show inside the app and on its browser tab.

@@ -8,6 +8,7 @@ row instead, for hosts like Render's free plan that wipe the disk on every resta
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -35,6 +36,7 @@ class JsonStore:
         self.path = Path(path) if path else None
         self._lock = threading.RLock()
         self._data: dict[str, Any] = self._read()
+        self._blobs: dict[str, Any] = {}
 
     def _read(self) -> dict[str, Any]:
         if not self.path or not self.path.is_file():
@@ -75,6 +77,57 @@ class JsonStore:
             self._write(draft)
             self._data = draft
             return result
+
+    # -- imported job data. Saved apart from the main document, which every page reads, and named by
+    #    its own contents, so a saved copy never changes and can be kept in memory.
+
+    def put_blob(self, value: Any) -> str:
+        text = json.dumps(value, sort_keys=True, ensure_ascii=False)
+        name = hashlib.sha256(text.encode()).hexdigest()
+        with self._lock:
+            self._save_blob(name, text)
+            self._blobs[name] = json.loads(text)
+        return name
+
+    def blob(self, name: str) -> Any:
+        with self._lock:
+            if name not in self._blobs:
+                self._blobs[name] = json.loads(self._load_blob(name))
+            return copy.deepcopy(self._blobs[name])
+
+    def keep_blobs(self, names: set[str]) -> None:
+        """Delete every saved copy except ``names``."""
+        with self._lock:
+            self._drop_blobs(names)
+            self._blobs = {k: v for k, v in self._blobs.items() if k in names}
+
+    def _blob_dir(self) -> Path | None:
+        return self.path.parent / "imports" if self.path else None
+
+    def _save_blob(self, name: str, text: str) -> None:
+        folder = self._blob_dir()
+        if folder:
+            folder.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-", suffix=".json")
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            os.replace(tmp, folder / f"{name}.json")
+
+    def _load_blob(self, name: str) -> str:
+        folder = self._blob_dir()
+        try:
+            if folder:
+                return (folder / f"{name}.json").read_text(encoding="utf-8")
+        except OSError as error:
+            raise StoreError("The imported jobs file is missing") from error
+        raise StoreError("The imported jobs are missing")
+
+    def _drop_blobs(self, keep: set[str]) -> None:
+        folder = self._blob_dir()
+        if folder and folder.is_dir():
+            for file in folder.glob("*.json"):
+                if file.stem not in keep:
+                    file.unlink(missing_ok=True)
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.read().get(key, default)
@@ -118,6 +171,7 @@ class PostgresStore(JsonStore):
         self._url = url
         self._conn: Any = None
         self._lock = threading.RLock()
+        self._blobs = {}
         with self._lock, self._row(lock=False):
             pass  # connect now, so a wrong DATABASE_URL stops the deploy instead of losing work later
 
@@ -126,6 +180,7 @@ class PostgresStore(JsonStore):
         with self._conn.transaction():
             self._conn.execute("CREATE TABLE IF NOT EXISTS benchmark_state (id int PRIMARY KEY CHECK (id = 1), data jsonb NOT NULL)")
             self._conn.execute("INSERT INTO benchmark_state VALUES (1, '{}') ON CONFLICT (id) DO NOTHING")
+            self._conn.execute("CREATE TABLE IF NOT EXISTS benchmark_imports (name text PRIMARY KEY, data jsonb NOT NULL)")
 
     def _fetch(self, sql: str) -> dict[str, Any]:
         # Fail within seconds instead of holding every request behind one stuck lock.
@@ -167,6 +222,21 @@ class PostgresStore(JsonStore):
             result = change(data)
             self._conn.execute("UPDATE benchmark_state SET data = %s::jsonb WHERE id = 1", (json.dumps(data, ensure_ascii=False),))
             return result
+
+    def _save_blob(self, name: str, text: str) -> None:
+        with self._row(lock=False):
+            self._conn.execute("INSERT INTO benchmark_imports VALUES (%s, %s::jsonb) ON CONFLICT (name) DO NOTHING", (name, text))
+
+    def _load_blob(self, name: str) -> str:
+        with self._row(lock=False):
+            found = self._conn.execute("SELECT data::text FROM benchmark_imports WHERE name = %s", (name,)).fetchone()
+        if found is None:
+            raise StoreError("The imported jobs are missing")
+        return found[0]
+
+    def _drop_blobs(self, keep: set[str]) -> None:
+        with self._row(lock=False):
+            self._conn.execute("DELETE FROM benchmark_imports WHERE NOT (name = ANY(%s))", (list(keep),))
 
 
 def open_store(env: dict[str, str], state_dir: Path | str | None) -> JsonStore:

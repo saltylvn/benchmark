@@ -254,9 +254,10 @@ def timeline(p: dict[str, Any]) -> dict[str, Any]:
     dates = [_d(m["planned"]) for s in p["sweep"]["statuses"] for m in s["milestones"]]
     dates += [_d(m["done"]) for s in p["sweep"]["statuses"] for m in s["milestones"] if m.get("done")]
     # Show four weeks back to seven weeks ahead, clipped to the data, starting on a Monday.
-    start = max(min(dates), today - timedelta(days=28))
+    # A new import may have no milestones yet, or only ones far ahead, so today is always on the grid.
+    start = max(min([*dates, today]), today - timedelta(days=28))
     start -= timedelta(days=start.weekday())
-    end = min(max(dates), today + timedelta(days=56))
+    end = min(max([*dates, today]), today + timedelta(days=56))
     end += timedelta(days=6 - end.weekday())
     span = (end - start).days or 1
 
@@ -299,9 +300,9 @@ def lookahead(p: dict[str, Any], days: int = 14) -> list[dict[str, Any]]:
     jobs = {j["id"]: j for j in data["jobs"]}
     subs = {s["id"]: s for s in data["subs"]}
     who = people(p)
-    clash = {}
+    clash: dict[tuple[str, str], set[str]] = {}
     for b in data["bookings"]:
-        clash[(b["subId"], b["date"])] = clash.get((b["subId"], b["date"]), 0) + 1
+        clash.setdefault((b["subId"], b["date"]), set()).add(b["jobId"])
     events: list[dict[str, Any]] = []
 
     def add(day: str, kind: str, title: str, job_id: str, note: str = "", flag: str | None = None) -> None:
@@ -332,8 +333,10 @@ def lookahead(p: dict[str, Any], days: int = 14) -> list[dict[str, Any]]:
         sub = subs[b["subId"]]
         flag = None
         note = sub["name"]
-        if clash[(b["subId"], b["date"])] > 1:
+        if len(clash[(b["subId"], b["date"])]) > 1:
             flag, note = "blocked", f"{sub['name']} is booked on two jobs"
+        elif not sub["coiExpires"]:
+            flag, note = "watch", f"{sub['name']} has no insurance date on file"
         elif _d(sub["coiExpires"]) < _d(b["date"]):
             flag, note = "blocked", f"{sub['name']} insurance {'expired' if _d(sub['coiExpires']) < today else 'lapses first'}"
         add(b["date"], "Crew", b["task"], b["jobId"], note, flag)
@@ -387,6 +390,10 @@ def subs(p: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     for s in p["data"]["subs"]:
         bookings = [b for b in p["data"]["bookings"] if b["subId"] == s["id"] and _d(b["date"]) >= today]
+        nxt = f"{bookings[0]['jobId']} · {bookings[0]['task']} · {short(bookings[0]['date'])}" if bookings else "No upcoming work"
+        if not s["coiExpires"]:
+            out.append({**s, "coiLabel": "not on file", "level": "watch", "next": nxt})
+            continue
         left = (_d(s["coiExpires"]) - today).days
         lapses_first = bool(bookings) and _d(s["coiExpires"]) < _d(bookings[0]["date"])
         level = "blocked" if bookings and (left < 0 or lapses_first) else "watch" if left <= 14 else "ok"
@@ -395,7 +402,7 @@ def subs(p: dict[str, Any]) -> list[dict[str, Any]]:
                 **s,
                 "coiLabel": f"expired {short(s['coiExpires'])}" if left < 0 else f"ends {short(s['coiExpires'])}",
                 "level": level,
-                "next": f"{bookings[0]['jobId']} · {bookings[0]['task']} · {short(bookings[0]['date'])}" if bookings else "No upcoming work",
+                "next": nxt,
             }
         )
     rank = {"blocked": 0, "watch": 1, "ok": 2}
@@ -489,7 +496,8 @@ def found_by_kind(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def build_team_view(snapshot: dict[str, Any], assumptions: dict[str, Any]) -> dict[str, Any]:
     p = snapshot["portfolio"]
     minutes = {**assumptions["teamManualMinutes"]}
-    queue = today_queue(p, minutes, snapshot["runs"].get("thursday"))
+    # The rewritten day belongs to the sample builder, so it never shows next to imported jobs.
+    queue = today_queue(p, minutes, None if snapshot.get("imported") else snapshot["runs"].get("thursday"))
     who = people(p)
     return {
         "company": p["data"]["company"],
@@ -513,6 +521,7 @@ def build_team_view(snapshot: dict[str, Any], assumptions: dict[str, Any]) -> di
         "steps": p["sweep"]["steps"],
         "ledger": team_ledger(p, assumptions),
         "people": who,
+        "imported": bool(snapshot.get("imported")),
     }
 
 
