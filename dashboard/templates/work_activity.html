@@ -4,9 +4,22 @@
 {% block width %}narrow{% endblock %}
 {% block main %}
 <h1>Activity</h1>
+<div class="ws-head"><h2>For you</h2>{% if unread %}<form method="post" action="{{ url_for('work_read') }}"><input type="hidden" name="csrf" value="{{ form_token }}"><button class="ws-link">Mark all as read</button></form>{% endif %}</div>
+{% if alerts %}
+<ol class="ws-feed">
+  {% for e in alerts[:20] %}<li class="{{ 'is-new' if e.unread }}">
+    <p>{% if e.unread %}<b class="ws-new">New</b> {% endif %}<b>{{ e.by }}</b> {{ 'gave this to you' if e.toMe else acts[e.act] }}{% if e.act == 'assigned' and not e.toMe %} <b>{{ e.text }}</b>{% endif %}{{ ':' if e.act == 'note' }}</p>
+    {% if e.note or e.act == 'note' %}<blockquote>{{ e.note or e.text }}</blockquote>{% endif %}
+    <p>{% if e.itemId in titles and e.day == day %}<a href="{{ url_for('work_item', item_id=e.itemId, view='all') }}">{{ titles[e.itemId] }}</a>{% else %}{{ e.title }}{% endif %}</p>
+    <small>{{ e.at|when }}</small>
+  </li>{% endfor %}
+</ol>
+{% else %}<p class="ws-dim">When a teammate hands you work, or does something on an item you've worked on, it shows up here.</p>{% endif %}
+
+<h2>Everyone</h2>
 {% if events %}
 <ol class="ws-feed">
-  {% for e in events %}{% call event(e, acts, true) %}<p>{% if e.itemId in titles and e.day == t.today %}<a href="{{ url_for('work_item', item_id=e.itemId, view='all') }}">{{ titles[e.itemId] }}</a>{% else %}{{ e.title }}{% endif %}</p>{% endcall %}{% endfor %}
+  {% for e in events %}{% call event(e, acts, true) %}<p>{% if e.itemId in titles and e.day == day %}<a href="{{ url_for('work_item', item_id=e.itemId, view='all') }}">{{ titles[e.itemId] }}</a>{% else %}{{ e.title }}{% endif %}</p>{% endcall %}{% endfor %}
 </ol>
 {% else %}
 <div class="ws-empty"><p>Approvals, edits, handoffs and notes show up here as people work.</p><a href="{{ url_for('work', view='all') }}">Open the team's work</a></div>

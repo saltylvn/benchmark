@@ -1,5 +1,5 @@
 {% extends "work_base.html" %}
-{% from "_work_macros.html" import status %}
+{% from "_work_macros.html" import status, event %}
 {% block title %}{{ job.name }}{% endblock %}
 {% block main %}
 <a class="ws-back always" href="{{ url_for('work_jobs') }}">All jobs</a>
@@ -8,11 +8,24 @@
 <div class="ws-cols">
   <div>
     <h2>What needs doing</h2>
-    {% if related %}
+    {% if todo %}
     <ul class="ws-rows boxed">
-      {% for i in related %}<li><a href="{{ url_for('work_item', item_id=i.id, view='all', state=i.state) }}"><span class="ws-row-title">{{ i.title }}</span><span class="ws-due {{ 'hot' if i.state == 'open' and i.dueLabel in ('Overdue', 'Today') }}">{{ states[i.state] if i.state != 'open' else i.dueLabel }}</span><span class="ws-row-sub">{{ i.holderName }}</span></a></li>{% endfor %}
+      {% for i in todo %}<li><a href="{{ url_for('work_item', item_id=i.id, view='all', state=i.state) }}"><span class="ws-row-title">{{ i.title }}</span><span class="ws-due {{ 'hot' if i.state == 'open' and i.dueLabel in ('Overdue', 'Today') }}">{{ states[i.state] if i.state != 'open' else i.dueLabel }}</span><span class="ws-row-sub">{{ i.holderName }}</span></a></li>{% endfor %}
     </ul>
-    {% else %}<p class="ws-dim">Nothing was flagged on this job this morning.</p>{% endif %}
+    {% else %}<p class="ws-dim">{{ 'Everything flagged on this job is done.' if finished else 'Nothing was flagged on this job this morning.' }}</p>{% endif %}
+
+    {% if finished %}
+    <h2>Done</h2>
+    <ul class="ws-rows boxed">
+      {% for i in finished %}<li><a href="{{ url_for('work_item', item_id=i.id, view='all', state='done') }}"><span class="ws-row-title">{{ i.title }}</span><span class="ws-row-sub">{{ 'Sent by ' ~ i.sent.by if i.sent else ('Handled by ' if i.kind == 'heads-up' else 'Approved by ') ~ i.record.by }}</span></a></li>{% endfor %}
+    </ul>
+    {% endif %}
+    {% if story %}
+    <h2>What happened</h2>
+    <ol class="ws-feed">
+      {% for e in story %}{% call event(e, acts, true) %}<p><a href="{{ url_for('work_item', item_id=e.itemId, view='all') }}">{{ titles[e.itemId] }}</a></p>{% endcall %}{% endfor %}
+    </ol>
+    {% endif %}
 
     <h2>Next two weeks</h2>
     {% if days %}

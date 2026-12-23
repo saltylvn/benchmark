@@ -5,8 +5,8 @@
 <h1>People</h1>
 <form class="ws-panel" method="post" action="{{ url_for('work_covers') }}">
   {{ csrf(form_token) }}
-  <label>Whose jobs do you run? <select name="pm" data-autosubmit><option value="">Nobody's, only show what I'm given</option>{% for key, name in pms.items() %}<option value="{{ key }}"{{ ' selected' if key == me.covers }}>{{ name }}</option>{% endfor %}</select></label>
-  <noscript><button class="ws-btn">Save</button></noscript>
+  <label>Whose jobs do you run? <select name="pm"><option value="">Nobody's, only show what I'm given</option>{% for key, name in pms.items() %}<option value="{{ key }}"{{ ' selected' if key == me.covers }}>{{ name }}</option>{% endfor %}</select></label>
+  <button class="ws-btn">Save</button>
   <p class="ws-dim">This decides what “My work” shows.</p>
 </form>
 
@@ -38,7 +38,7 @@
     <td data-label="Runs jobs for">{{ m.covers or 'Nobody' }}</td>
     <td data-label="Last sign-in">{{ m.lastSeen|when if m.lastSeen else 'Not yet' }}</td>
     <td data-label="Role">{% if me.role == 'admin' and m.role != 'admin' %}
-      <form method="post" action="{{ url_for('work_role') }}">{{ csrf(form_token) }}<input type="hidden" name="email" value="{{ m.key }}"><select name="role" aria-label="Role for {{ m.name }}" data-autosubmit>{% for r in ('approver', 'member') %}<option value="{{ r }}"{{ ' selected' if r == m.role }}>{{ roles[r] }}</option>{% endfor %}</select><noscript><button class="ws-btn">Save</button></noscript></form>
+      <form class="ws-inline" method="post" action="{{ url_for('work_role') }}">{{ csrf(form_token) }}<input type="hidden" name="email" value="{{ m.key }}"><select name="role" aria-label="Role for {{ m.name }}">{% for r in ('approver', 'member') %}<option value="{{ r }}"{{ ' selected' if r == m.role }}>{{ roles[r] }}</option>{% endfor %}</select><button class="ws-btn" aria-label="Save the role for {{ m.name }}">Save</button></form>
       {% else %}{{ roles[m.role] }}{% endif %}</td>
   </tr>{% endfor %}</tbody>
 </table>

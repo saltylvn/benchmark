@@ -26,7 +26,7 @@ from . import auth
 from .brief import MAX_ITEMS
 from .portfolio import build_team_view
 from .slack import SlackConnector, SlackError
-from .workspace import fingerprint, overlay
+from .workspace import fingerprint, overlay, stamp
 from .workspace_routes import Services, outcome
 
 #: The brief names this many items under "Needs you first"; each open one gets a card.
@@ -79,6 +79,11 @@ def shown(item: dict[str, Any]) -> str:
     return fingerprint(*(item.get(k) for k in ("kind", "title", "why", "to", "subject", "body", "amount", "draftVersion")))
 
 
+def approved(item: dict[str, Any]) -> bool:
+    """Someone already said yes, whether or not the email or invoice has gone out yet."""
+    return (item.get("record") or {}).get("act") == "approve"
+
+
 def _button(act: str, label: str, value: str, **more: Any) -> Message:
     return {"type": "button", "action_id": act, "text": {"type": "plain_text", "text": label[:75]}, "value": value, **more}
 
@@ -107,11 +112,14 @@ def card(item: dict[str, Any], day: str, link: str) -> Message:
     if record:
         verb = "Moved to later" if record["act"] == "skip" else "Approved" if body else "Handled"
         blocks.append(_context(f"*{verb} by {esc(record['by'])}*", esc(record.get("detail") or "")))
-    if item["state"] != "done":
-        value = json.dumps({"id": item["id"], "day": day, "seen": item["draftVersion"], "shown": shown(item)})
+    if item.get("unsure"):
+        blocks.append(_context(f"*This may already be in Slack.* {esc(item['unsure']['by'])} approved it and Slack gave no clear answer. Look in the channel, then settle it in Benchmark."))
+    elif not approved(item):
+        value = json.dumps({"id": item["id"], "day": day, "seen": item["draftVersion"], "shown": shown(item), "stamp": item.get("stamp")})
+        final = " It can't be undone." if item["kind"] == "slack" else ""
         confirm = {
             "title": {"type": "plain_text", "text": "Are you sure?"},
-            "text": {"type": "plain_text", "text": f"{outcome(item, LIVE, False)} It can't be undone."},
+            "text": {"type": "plain_text", "text": f"{outcome(item, LIVE, False)}{final}"[:300]},
             "confirm": {"type": "plain_text", "text": "Yes"},
             "deny": {"type": "plain_text", "text": "Not yet"},
         }
@@ -170,6 +178,8 @@ def register(app: Flask, s: Services, connector: SlackConnector, site: str, back
     def items() -> tuple[str, list[dict[str, Any]]]:
         workspace = s.workspace_for(None)
         queue = build_team_view(s.snapshot(), s.assumptions())["queue"]
+        # Stamped before the team's edits go on top, the way record_approval checks it.
+        queue = [{**i, "stamp": stamp(i, workspace.day)} for i in queue]
         return workspace.day, overlay(queue, workspace.items(), s.approvals_for(workspace.day, None), {})
 
     def draw(item: dict[str, Any], day: str) -> Message:
@@ -178,7 +188,7 @@ def register(app: Flask, s: Services, connector: SlackConnector, site: str, back
     def post_cards(thread_ts: str) -> None:
         try:
             day, queue = items()
-            for item in [i for i in queue if i["state"] == "open"][:CARDS]:
+            for item in [i for i in queue if i["state"] == "open" and not i["unsure"]][:CARDS]:
                 message = draw(item, day)
                 connector.send(message["text"], context=f"Buttons: {item['title']}", approved_by="Benchmark schedule", blocks=message["blocks"], thread_ts=thread_ts)
         except Exception:
@@ -199,11 +209,11 @@ def register(app: Flask, s: Services, connector: SlackConnector, site: str, back
         if item is None or value.get("day") != day:
             note = "This is no longer on today's list."
             return closed(message, note), f"{note} Nothing changed."
-        if item["state"] != "done" and value.get("shown") != shown(item):
+        if not approved(item) and value.get("shown") != shown(item):
             return draw(item, day), "This changed after it was posted, so nothing was recorded. Read the new version, then press again."
-        record, status = s.record_approval(item["id"], act, user, "slack", value.get("seen"))
+        record, status = s.record_approval(item["id"], act, user, "slack", value.get("seen"), value.get("stamp"))
         day, item = find()
-        return draw(item, day) if item and status in (200, 409) else None, "" if status == 200 else record["error"]
+        return draw(item, day) if item and status in (200, 409, 502) else None, "" if status == 200 else record["error"]
 
     def respond(act: str, value: dict[str, Any], payload: dict[str, Any]) -> None:
         user_id, place = payload["user"]["id"], payload["container"]

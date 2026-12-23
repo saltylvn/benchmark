@@ -1,6 +1,6 @@
 {#- The team app: Today, Jobs, Team, Messages, Under the hood. Tabs switch on the URL hash, so they work with or without the server. -#}
 {% macro queue_card(i, show_owner=true) %}
-<article class="qcard {{ i.level }}" data-id="{{ i.id }}" data-owner="{{ i.owner }}" data-kind="{{ i.kind }}" data-label="{{ i.kindLabel or i.channel }}" data-minutes="{{ i.minutes or 0 }}" data-version="{{ i.draftVersion or 0 }}">
+<article class="qcard {{ i.level }}" data-id="{{ i.id }}" data-owner="{{ i.owner }}" data-kind="{{ i.kind }}" data-label="{{ i.kindLabel or i.channel }}" data-minutes="{{ i.minutes or 0 }}" data-version="{{ i.draftVersion or 0 }}" data-stamp="{{ i.stamp or '' }}">
   <div class="qhead">
     <span class="pill {{ i.level }}">{{ i.kindLabel or i.channel }}</span>
     {% if i.jobId %}<span class="mono muted">{{ i.jobId }}</span>{% endif %}
@@ -17,7 +17,7 @@
   </details>
   {% endif %}
   <div class="qactions">
-    <button type="button" class="approve" data-act="approve">{{ i.action }}</button>
+    {% if static_mode or can_approve %}<button type="button" class="approve" data-act="approve">{{ i.action }}</button>{% else %}<span class="muted">Needs an approver</span>{% endif %}
     <button type="button" class="skip" data-act="skip">{{ 'Later' }}</button>
     {% if i.minutes %}<span class="saves">saves ~{{ i.minutes|round|int }} min</span>{% endif %}
   </div>
@@ -303,7 +303,7 @@
               <h3>This morning's brief</h3>
               <p class="why">What needs the team first, then every job with its percent complete, status, and blocker, so everyone starts from the same page. {% if not brief_at and not static_mode %}Set <code>BRIEF_AT=08:00</code> to post it automatically.{% endif %}</p>
               <pre class="digest-body">{{ i.body }}</pre>
-              <div class="qactions"><button type="button" class="approve" data-act="approve">Approve & send to Slack</button><span class="saves">saves ~{{ t.ledger.lines[-1].minutesEach }} min</span></div>
+              <div class="qactions">{% if static_mode or can_approve %}<button type="button" class="approve" data-act="approve">Approve & send to Slack</button>{% else %}<span class="muted">Needs an approver</span>{% endif %}<span class="saves">saves ~{{ t.ledger.lines[-1].minutesEach }} min</span></div>
               <p class="result" hidden></p>
             </article>
           {% else %}

@@ -346,6 +346,47 @@ class PressTest(unittest.TestCase):
         self.assertIn("Check it in Benchmark", c.whispers()[0])
         self.assertNotIn("secret detail", c.whispers()[0])
 
+    def test_an_approved_email_that_still_has_to_be_sent_has_no_buttons(self):
+        c = Channel()
+        c.press("D12")
+        self.assertEqual(c.approval("D12")["act"], "approve")
+        update = c.slack.of("chat.update")[0]
+        self.assertIn("Approved by Pat Lee", words(update))
+        self.assertEqual(buttons(update), [])
+        old_card = c.button("D12")
+        c.press(pressed=old_card)
+        self.assertEqual(buttons(c.slack.of("chat.update")[-1]), [])
+        self.assertEqual(c.whispers(), [])
+
+    def test_only_a_slack_post_is_called_final(self):
+        c = Channel()
+        final = {i: "can't be undone" in c.button(i)[1]["confirm"]["text"]["text"] for i in ("D1", "D12")}
+        self.assertEqual(final, {"D1": True, "D12": False})
+
+    def test_an_unclear_answer_from_slack_holds_the_item(self):
+        c = Channel()
+        c.slack.fail["chat.postMessage"] = TimeoutError("slow")
+        c.press("D1")
+        c.slack.fail.clear()
+        self.assertIsNone(c.approval())
+        self.assertIn("may already be posted", c.whispers()[0])
+        update = c.slack.of("chat.update")[0]
+        self.assertIn("may already be in Slack", words(update))
+        self.assertEqual(buttons(update), [])
+        posts = len(c.posted())
+        c.press("D1")
+        self.assertEqual(len(c.posted()), posts)
+        c.client.post("/api/v1/brief/send", headers=bearer(), json={"force": True})
+        again = [b for b in c.slack.of("chat.postMessage") if b.get("thread_ts")][CARDS:]
+        self.assertNotIn("D1", {json.loads(b["value"])["id"] for m in again for b in buttons(m)})
+
+    def test_an_item_undone_on_the_website_can_be_approved_again(self):
+        c = Channel()
+        c.press("D12")
+        c.store.transact(lambda data: data["approvals"][DAY].pop("D12"))
+        c.press("D12")
+        self.assertEqual(c.approval("D12")["act"], "approve")
+
     def test_heads_ups_have_a_button_and_send_nothing(self):
         c = Channel(post=False)
         items = c.client.get("/api/v1/queue", headers=bearer()).get_json()["items"]
